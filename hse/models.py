@@ -1,0 +1,93 @@
+from django.db import models
+
+
+class Work(models.Model):
+    code = models.SlugField(primary_key=True)
+    task = models.CharField(max_length=200)
+    site = models.CharField(max_length=120)
+    scope = models.TextField()
+    context = models.JSONField(default=dict, blank=True)
+
+    def __str__(self):
+        return self.code
+
+
+class SourceFragment(models.Model):
+    code = models.SlugField(primary_key=True)
+    title = models.CharField(max_length=200)
+    revision = models.CharField(max_length=50)
+    lens_ref = models.CharField(max_length=240)
+    text = models.TextField()
+    works = models.ManyToManyField(Work, related_name="sources")
+
+
+class AtsVersion(models.Model):
+    work = models.ForeignKey(Work, related_name="versions", on_delete=models.PROTECT)
+    number = models.PositiveIntegerField()
+    previous = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT)
+    steps = models.JSONField(default=list)
+    recorded_by = models.CharField(max_length=120)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["work", "number"], name="unique_ats_version"),
+        ]
+
+
+class Observation(models.Model):
+    class Kind(models.TextChoices):
+        REPORTED = "reported", "Reportada"
+        MEASURED = "measured", "Medición"
+        FORECAST = "forecast", "Pronóstico"
+        SIMULATED = "simulated", "Simulada"
+
+    work = models.ForeignKey(Work, related_name="observations", on_delete=models.PROTECT)
+    kind = models.CharField(max_length=12, choices=Kind)
+    site = models.CharField(max_length=120)
+    description = models.TextField()
+    origin = models.CharField(max_length=160)
+    observed_at = models.DateTimeField()
+
+
+class Review(models.Model):
+    base = models.ForeignKey(AtsVersion, on_delete=models.PROTECT)
+    observation = models.ForeignKey(Observation, null=True, blank=True, on_delete=models.PROTECT)
+    agent = models.CharField(max_length=120)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class ChangeProposal(models.Model):
+    class Decision(models.TextChoices):
+        PENDING = "pending", "Pendiente"
+        ACCEPTED = "accepted", "Aceptada"
+        EDITED = "edited", "Editada"
+        REJECTED = "rejected", "Rechazada"
+
+    review = models.ForeignKey(Review, related_name="proposals", on_delete=models.PROTECT)
+    step_id = models.SlugField()
+    before = models.TextField(blank=True)
+    after = models.TextField()
+    reason = models.TextField()
+    sources = models.ManyToManyField(SourceFragment)
+    decision = models.CharField(max_length=10, choices=Decision, default=Decision.PENDING)
+    decision_id = models.UUIDField(unique=True, null=True, blank=True)
+    decided_by = models.CharField(max_length=120, blank=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    result = models.ForeignKey(AtsVersion, null=True, blank=True, on_delete=models.PROTECT)
+
+
+class Verification(models.Model):
+    class State(models.TextChoices):
+        PENDING = "pending", "Pendiente"
+        VERIFIED = "verified", "Verificada"
+        FAILED = "failed", "Con desvío"
+
+    version = models.ForeignKey(AtsVersion, related_name="verifications", on_delete=models.PROTECT)
+    step_id = models.SlugField()
+    site = models.CharField(max_length=120)
+    question = models.TextField()
+    state = models.CharField(max_length=10, choices=State, default=State.PENDING)
+    checked_by = models.CharField(max_length=120, blank=True)
+    checked_at = models.DateTimeField(null=True, blank=True)
+    evidence = models.TextField(blank=True)
