@@ -17,10 +17,10 @@ from django.core.asgi import get_asgi_application
 from django.core.management import call_command
 
 from .agent import AgentChat
+from .settings import LENS_INDEX as INDEX
 from .settings import LOCAL, ROOT
 
 LOOPBACK = "127.0.0.1"
-INDEX = ROOT / "knowledge" / "_build" / "lens" / "index.sqlite"
 
 
 def compile_knowledge():

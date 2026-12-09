@@ -296,6 +296,39 @@ class DemoApiTests(TestCase):
         self.assertEqual(valid.json()["sources"], [evidence])
         self.assertEqual((await ChangeProposal.objects.aget()).cited_evidence, [evidence])
 
+    async def test_explicit_lens_question_uses_retrieved_sections_even_without_agent_citations(self):
+        refs = {
+            "TP-P01-S3": ("01-terreno", ["terreno", "apoyos", "destino", "lluvia"]),
+            "TP-P11-S3": ("11-apoyo", ["apoyo-final"]),
+            "TP-P17-S3": ("17-clima", ["lluvia", "viento"]),
+        }
+        documents, entries = {}, {}
+        for code, (name, tags) in refs.items():
+            path = f"transpile/procedimientos/{name}"
+            location = f"{path}#{code.lower()}"
+            documents[path] = SimpleNamespace(metadata={"id": code.removesuffix("-S3"), "tags": json.dumps(tags), "revision": "0.1"})
+            entries[code] = SimpleNamespace(entry=SimpleNamespace(document=path, title=f"{code} — Prueba", location=location))
+            source = await SourceFragment.objects.acreate(
+                code=code, title=f"{code} — Prueba", revision="0.1", lens_ref=location, text="Copia inicial",
+            )
+            await source.works.aadd("W-01")
+        lens = SimpleNamespace(
+            documents=documents,
+            locate=lambda query, **kwargs: [entries[query]],
+            read=lambda location: f"Fragmento recuperado de {location}",
+        )
+        ask = AsyncMock(return_value="Volvé a verificar las condiciones del suelo y los apoyos.")
+        with patch("hse.knowledge.Lens.open", return_value=lens), patch("hse.urls.chat", SimpleNamespace(ask=ask)):
+            response = await self.async_client.post(
+                "/api/chat", {"message": "¿Qué verificar en el terreno y los apoyos del destino después de la lluvia? Consultá la KB con Lens."},
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 200)
+        reply = response.json()
+        self.assertEqual([source["code"] for source in reply["sources"]], ["TP-P01-S3", "TP-P17-S3"])
+        self.assertIn("Fragmentos recuperados con Lens", ask.call_args.args[0])
+        self.assertTrue(all(source["text"].startswith("Fragmento recuperado") for source in reply["sources"]))
+
     async def test_rainfall_source_and_follow_up_review(self):
         await self.prepare_change()
         result = {"site": None, "reason": "Lluvia reciente.", "changes": [self.change()]}

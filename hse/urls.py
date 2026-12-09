@@ -21,6 +21,7 @@ from .accounts import ats_access, end_session, session
 from .agent import ChatBusy
 from .voice import speak, transcribe, voice_status
 from .demo import WORK_CODE
+from .knowledge import kb_request, lookup_transpile
 from .models import AtsRole, AtsVersion, ChangeProposal, ChatTurn, Observation, Operation, Review, Verification, Work
 from .settings import ROOT
 from .weather import RAIN_SOURCE, WeatherSource
@@ -539,8 +540,13 @@ async def answer_turn(turn, work):
     notes = json.dumps(version.steps if version else [], ensure_ascii=False)
     sections = ats_sections(version)
     references = [source async for source in work.sources.values(*source_fields)]
+    requested_kb = bool(kb_request.search(turn.message))
+    has_transpile = any(source["code"].startswith("TP-") for source in references)
+    if requested_kb and not has_transpile:
+        return {"text": "La KB de Transpile está disponible en W-01, Traslado de una pileta de lodo vacía."}, 200
+    retrieved = await sync_to_async(lookup_transpile)(turn.message, references) if requested_kb else []
     knowledge_instruction = "Usá solo lluvia_ayer cuando corresponda a la regla meteorológica."
-    if any(source["code"].startswith("TP-") for source in references):
+    if has_transpile:
         knowledge_instruction = (
             "Para justificar o revisar una condición de descarga de la pileta, consultá hse-kb. "
             "Buscá con locate usando dos o tres términos, limit=1, kinds=[\"section\"] y "
@@ -556,6 +562,18 @@ async def answer_turn(turn, work):
             "Usá lluvia_ayer para la consulta de la API meteorológica y las herramientas de hse-kb "
             "solo cuando corresponda buscar un fundamento."
         )
+    if retrieved:
+        excerpts = "\n\n".join(
+            f"[{source['code']}@{source['revision']}]\n{source['text']}" for source in retrieved
+        )
+        knowledge_instruction = (
+            "El usuario pidió consultar la KB. Lens ya recuperó los fragmentos de abajo. "
+            "Respondé según las secciones y citá sus IDs con revisión. "
+            "Cuando la lluvia sea el contexto de una pregunta de procedimiento, respondé sobre el procedimiento. "
+            "Usá lluvia_ayer solo si además preguntan por el dato meteorológico. "
+            "Si corresponde una propuesta, mantené la cita literal del ATS en quote.\n\n"
+            f"Fragmentos recuperados con Lens:\n{excerpts}"
+        )
     can_report = turn.role == AtsRole.FIELD
     role_instruction = (
         "La persona en campo puede informar cambios y completar un reporte anterior."
@@ -567,8 +585,8 @@ async def answer_turn(turn, work):
         "Si Operación en campo avisa que ya empieza o que va a iniciar ahora la operación, "
         "respondé solo <operacion>iniciar</operacion>. Para una consulta, una planificación futura "
         "o un reporte de cambios, seguí el caso correspondiente. Registrar inicio abre la lista de comprobaciones.\n"
-        "El mensaje es uno de estos casos. Si preguntan por el clima o mencionan la lluvia de la API, "
-        "aplicá primero la regla meteorológica.\n"
+        "Si preguntan qué verificar después de la lluvia, consultá el procedimiento. "
+        "Aplicá la regla meteorológica cuando pidan el dato del clima.\n"
         f"E) Si preguntan por novedades del clima o cuántos mm llovieron ayer, llamá a lluvia_ayer "
         f"de hse-clima con trabajo={work.code} y respondé solo [{RAIN_SOURCE}]. "
         "El sistema muestra la fecha y los mm de la fuente. Una consulta sola no genera una propuesta. "
@@ -620,6 +638,9 @@ async def answer_turn(turn, work):
         source["code"] if source["code"].startswith("F-") else f"{source['code']}@{source['revision']}": source
         for source in references
     }
+    lens_sources = {f"{source['code']}@{source['revision']}": source for source in retrieved}
+    allowed.update(lens_sources)
+    cited.update(lens_sources)
     if rainfall.consulted:
         allowed[RAIN_SOURCE] = rainfall.source()
         cited.add(RAIN_SOURCE)
@@ -642,11 +663,13 @@ async def answer_turn(turn, work):
         text = "Cambia 1 parte del ATS. ¿La actualizo así?" if count == 1 else f"Cambian {count} partes del ATS. ¿Las actualizo así?"
     if cited - allowed.keys():
         return {"error": "La respuesta citó una fuente ajena al caso. Volvé a consultar."}, 422
+    if requested_kb and not any(key.startswith(("TP-", "AR-", "INT-")) for key in cited):
+        return {"text": "No encontré una sección de la KB para esa consulta. Indicá qué tarea o control querés buscar."}, 200
     sources = [source for code, source in allowed.items() if code in cited]
     # La interfaz muestra las fuentes por su nombre.
     text = re.sub(r"[ \t]*" + source_pattern.pattern, "", text)
     if rainfall.consulted:
-        follow_up = text if data else "Operación en campo puede pedir una revisión del ATS por esta lluvia."
+        follow_up = text if data or requested_kb else "Operación en campo puede pedir una revisión del ATS por esta lluvia."
         text = f"{rainfall.summary}\n\n{follow_up}"
     reply = {
         "text": text.strip() or "Esto dice el ATS:", "sources": sources, "proposal": None,
