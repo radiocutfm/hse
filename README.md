@@ -33,6 +33,10 @@ Para dictar los mensajes, guardá la clave de ElevenLabs en `.local/elevenlabs.k
 
 Abrí dos perfiles de navegador, o una ventana normal y otra de incógnito. Entrá al mismo ATS como `responsable` y como `campo`. Ambos pueden escribir en el chat. **Responsable** acepta, edita o rechaza las propuestas. **Responsable de operación en campo** reporta cambios y registra los resultados de las verificaciones.
 
+## Presentación
+
+La presentación del pitch está en `http://127.0.0.1:8790/slides` (o el puerto que uses), servida por la misma app desde `slides/`. Flechas, espacio o clic para avanzar, y **F** para pantalla completa.
+
 ## Caso de prueba manual
 
 Abrí el mismo ATS con las dos cuentas. Los mensajes muestran quién los escribió y las respuestas del chat se identifican como **Agente IA**.

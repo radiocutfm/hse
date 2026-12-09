@@ -48,6 +48,24 @@ def asset(name):
     return HttpResponse(file.read_bytes(), content_type=guess_type(name)[0])
 
 
+SLIDES = ROOT / "slides"
+SLIDE_FILES = {"slides.js", "antes.png", "ahora.png"}
+
+
+@require_GET
+def slides(request, name="index.html"):
+    """Presentación del pitch, servida tal cual desde slides/."""
+    if name != "index.html" and name not in SLIDE_FILES:
+        raise Http404("Ese archivo no es parte de la presentación.")
+    response = HttpResponse((SLIDES / name).read_bytes(), content_type=guess_type(name)[0])
+    if name == "index.html":
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src https://fonts.gstatic.com; img-src 'self'; object-src 'none'; frame-ancestors 'none'"
+        )
+    return response
+
+
 @ensure_csrf_cookie
 @require_GET
 def index(request):
@@ -688,6 +706,9 @@ urlpatterns = [
     path("app.js", lambda request: asset("app.js")),
     path("app.css", lambda request: asset("app.css")),
     path("admin/", admin.site.urls),
+    path("slides", slides),
+    path("slides/", slides),
+    path("slides/<str:name>", slides),
     path("api/session", session),
     path("api/session/logout", end_session),
     path("api/works", work_list),
