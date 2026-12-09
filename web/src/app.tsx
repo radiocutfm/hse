@@ -48,16 +48,14 @@ function MessageExtras({ code, work, role, onSave, onNavigate, onOpenSource }: {
   }
   if (proposal) {
     return <>
-      <ListenButton />
       <ProposalCard proposal={proposal} workCode={code} work={work} role={role} onSave={onSave} onShowAts={onNavigate} />
       {sources && <SourceLinks sources={sources} onOpen={onOpenSource} />}
     </>;
   }
   const title = target && work?.ats_reference?.targets[target];
-  if (!title && !sources?.length) return <ListenButton />;
+  if (!title && !sources?.length) return null;
   return (
     <div className="message-links">
-      <ListenButton />
       {excerpt && <AtsExcerpt {...excerpt} />}
       {sources && <SourceLinks sources={sources} onOpen={onOpenSource} />}
       {title && <button className="btn" type="button" onClick={() => onNavigate(target)}>Ver en el ATS: {title}</button>}
@@ -266,8 +264,11 @@ function Workspace({ code, user, onSessionEnded }: { code: string; user: User; o
               <button type="button" className="btn start-operation" disabled={busy}
                 onClick={() => sendChat("Iniciamos la operación.", "start_operation")}>Avisar inicio</button>}
             notices={chatError && <p className="error" role="alert">{chatError}</p>}
-            messageExtras={() => <MessageExtras code={code} work={work} role={user.role} onSave={saved}
-              onNavigate={navigate} onOpenSource={setDocument} />}
+            messageExtras={() => <>
+              <ListenButton />
+              <MessageExtras code={code} work={work} role={user.role} onSave={saved}
+                onNavigate={navigate} onOpenSource={setDocument} />
+            </>}
             composerNotice={busy && <PendingActivity label="El agente IA está consultando el ATS…" />}
           />
         </AssistantRuntimeProvider>
