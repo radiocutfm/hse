@@ -6,7 +6,7 @@ from django.utils import timezone
 from sphinx_lens import Lens
 
 from .accounts import seed_accounts
-from .models import AtsReference, AtsVersion, Observation, SourceFragment, Verification, Work
+from .models import AtsReference, AtsVersion, SourceFragment, Verification, Work
 from .settings import ROOT
 
 WORK_CODE = "W-01"
@@ -64,12 +64,6 @@ def seed(index, reference_path=ATS_REFERENCE_PATH, trailers_path=TRAILERS_REFERE
             state=Verification.State.VERIFIED, checked_by="Supervisor del turno anterior",
             checked_at=timezone.now() - timedelta(days=1), evidence="Dato de demostración.",
         )
-        Observation.objects.create(
-            work=work, kind=Observation.Kind.SIMULATED, site=work.site,
-            description="Pronóstico simulado. Lluvia durante la noche.",
-            origin="Escenario de demostración", observed_at=timezone.now(),
-        )
-
     attach_reference(work, reference_path)
 
     # El segundo trabajo existe solo si está su documento.

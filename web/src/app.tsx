@@ -35,8 +35,10 @@ function MessageExtras({ code, work, role, onSave, onNavigate, onOpenSource }: {
   const sources = useAuiState((s) => s.message.metadata?.custom?.sources) as Source[] | undefined;
   const excerpt = useAuiState((s) => s.message.metadata?.custom?.atsExcerpt) as { title: string; markdown: string } | undefined;
   if (proposal) {
-    return <ProposalCard proposal={proposal} workCode={code} work={work} role={role} onSave={onSave}
-      onShowAts={onNavigate} />;
+    return <>
+      <ProposalCard proposal={proposal} workCode={code} work={work} role={role} onSave={onSave} onShowAts={onNavigate} />
+      {sources && <SourceLinks sources={sources} onOpen={onOpenSource} />}
+    </>;
   }
   const title = target && work?.ats_reference?.targets[target];
   if (!title && !sources?.length) return null;
@@ -55,7 +57,7 @@ function SourceDocument({ source, onClose }: { source: Source; onClose: () => vo
   return (
     <section className="panel source-document" aria-label="Documento de la fuente">
       <header>
-        <div><h2>{source.title}</h2><p className="muted">Documento de demostración, revisión {source.revision}</p></div>
+        <div><h2>{source.title}</h2><p className="muted">Fuente de demostración · {source.revision}</p></div>
         <button ref={close} className="btn" type="button" onClick={onClose}>Volver al ATS</button>
       </header>
       <p>{sourceBody(source)}</p>
@@ -178,7 +180,6 @@ function Workspace({ code, user, onSessionEnded }: { code: string; user: User; o
   const quotes = useMemo(() => proposal && Object.fromEntries(
     proposal.changes.filter((change) => change.quote).map((change) => [change.step, change.quote]),
   ), [proposal?.id]);
-  const simulated = work?.observations.filter((item) => item.kind === "simulated").map((item) => item.description).join(" ");
 
   // Lo que se agrega a cada paso del ATS: estado, nota vigente, cambio propuesto o resultado.
   const steps = Object.fromEntries(Object.keys(reference?.targets ?? {}).map((id) => {
@@ -222,7 +223,6 @@ function Workspace({ code, user, onSessionEnded }: { code: string; user: User; o
             <h1>{work?.task ?? "Revisión de ATS"}</h1>
             {work && <p>
               <RevisionBadge number={work.version?.number} />
-              {simulated}
             </p>}
           </div>
           {work && (work.site || work.state) && <p className="destination-status" role="status">

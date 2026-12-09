@@ -54,7 +54,6 @@ export type Work = {
   state: Verification["state"] | null;
   scope: string;
   version: { number: number; steps: { id: string; description: string }[] } | null;
-  observations: { kind: string; description: string }[];
   verifications: Verification[];
   sources: Source[];
   pending_proposals: Proposal[];

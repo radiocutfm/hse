@@ -1,4 +1,5 @@
 import json
+from datetime import date
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +14,9 @@ from django.test import AsyncClient, Client, SimpleTestCase, TestCase
 from .accounts import seed_accounts
 from .agent import AgentChat
 from .demo import FRAGMENTS, seed
-from .models import AtsReference, AtsRole, AtsVersion, Observation, SourceFragment, Verification, Work
+from .models import AtsReference, AtsRole, AtsVersion, ChangeProposal, Observation, SourceFragment, Verification, Work
+from .urls import weather
+from .weather import RAIN_SOURCE
 
 
 class DemoApiTests(TestCase):
@@ -231,6 +234,51 @@ class DemoApiTests(TestCase):
         response = (await self.report("Hay viento", [self.change("criterios-de-detencion", "Suspender por viento.")])).json()
         self.assertEqual(response["text"], "Cambia 1 parte del ATS. ¿La actualizo así?")
         self.assertEqual(response["proposal"]["changes"][0]["title"], "Criterios de detención")
+
+    async def test_rainfall_source_and_follow_up_review(self):
+        await self.prepare_change()
+        result = {"site": None, "reason": "Lluvia reciente.", "changes": [self.change()]}
+        replies = iter((f"[{RAIN_SOURCE}]", f"<propuesta>{json.dumps(result)}</propuesta>"))
+
+        async def ask(prompt, code):
+            with self.assertRaises(ValueError):
+                await weather.lluvia_ayer("W-02")
+            self.assertEqual(await weather.lluvia_ayer(code), {
+                "trabajo": "W-01", "ubicacion": "D-01", "fecha": "2026-12-08",
+                "precipitacion_mm": 18, "simulado": True, "fuente": RAIN_SOURCE,
+            })
+            return next(replies)
+
+        with patch("hse.urls.chat", SimpleNamespace(ask=ask)), patch("hse.weather.timezone.localdate", return_value=date(2026, 12, 9)):
+            weather_reply = await self.responsible_client.post(
+                "/api/chat", {"message": "¿Novedades del clima?"}, content_type="application/json",
+            )
+            self.assertEqual(weather_reply.status_code, 200)
+            report = weather_reply.json()
+            self.assertIn("18 mm de lluvia en D-01 (dato simulado)", report["text"])
+            self.assertIsNone(report["proposal"])
+            self.assertEqual(report["sources"][0]["revision"], "2026-12-08")
+            review = await self.async_client.post(
+                "/api/chat", {"message": "Revisemos el ATS por esa lluvia."}, content_type="application/json",
+            )
+            self.assertEqual(review.status_code, 200)
+        proposal = review.json()["proposal"]
+        self.assertEqual(proposal["changes"][0]["step"], "paso-9")
+        self.assertEqual((await ChangeProposal.objects.aget()).cited_evidence, report["sources"])
+        self.assertEqual(await AtsVersion.objects.acount(), 1)
+        decision = await self.send("decisions", proposal_id=proposal["id"], decision="accepted")
+        self.assertEqual(decision.json()["version"], 2)
+        saved = (await self.async_client.get("/api/work/W-01")).json()
+        self.assertEqual(saved["chat"][0]["reply"]["sources"], report["sources"])
+        self.assertEqual((saved["site"], saved["state"]), ("D-01", "pending"))
+
+    async def test_weather_citation_requires_a_lookup_in_this_turn(self):
+        agent = SimpleNamespace(ask=AsyncMock(return_value=f"Se registraron 42 mm [{RAIN_SOURCE}]."))
+        with patch("hse.urls.chat", agent):
+            response = await self.async_client.post(
+                "/api/chat", {"message": "¿Cuánto llovió?"}, content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 422)
 
     async def test_a_change_can_touch_several_steps_and_is_decided_once(self):
         await self.prepare_change()

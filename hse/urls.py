@@ -22,9 +22,11 @@ from .agent import ChatBusy
 from .demo import WORK_CODE
 from .models import AtsRole, AtsVersion, ChangeProposal, ChatTurn, Observation, Review, Verification, Work
 from .settings import ROOT
+from .weather import RAIN_SOURCE, WeatherSource
 
 logger = logging.getLogger(__name__)
 chat = None
+weather = WeatherSource()
 turn_lock = asyncio.Lock()
 source_fields = ("code", "title", "revision", "text")
 verification_fields = ("id", "step_id", "site", "question", "state", "checked_by", "checked_at", "evidence")
@@ -243,7 +245,7 @@ def save_review(turn, work, version, data, reply):
     for change in data["changes"]:
         ChangeProposal.objects.create(
             review=review, step_id=change["step"], before=notes.get(change["step"], ""), after=change["after"],
-            reason=data["reason"], quote=change["quote"], question=change["check"], cited_evidence=[],
+            reason=data["reason"], quote=change["quote"], question=change["check"], cited_evidence=reply["sources"],
         )
     turn.review = review
     turn.reply = {**reply, "proposal": review_detail(review, work)}
@@ -441,7 +443,15 @@ async def answer_turn(turn, work):
     prompt = (
         f"Asistís a una cuadrilla con el ATS simulado {work.code}. Respondé en español, breve y sin deliberar de más. "
         f"Escribe {turn.author.get_username()} ({AtsRole(turn.role).label}). {role_instruction}\n"
-        "El mensaje es uno de estos cuatro casos.\n"
+        "El mensaje es uno de estos casos. Si preguntan por el clima o mencionan la lluvia de la API, "
+        "aplicá primero la regla meteorológica.\n"
+        f"E) Si preguntan por novedades del clima o cuántos mm llovieron ayer, llamá a lluvia_ayer "
+        f"de hse-clima con trabajo={work.code} y respondé solo [{RAIN_SOURCE}]. "
+        "El sistema muestra la fecha y los mm de la fuente. Una consulta sola no genera una propuesta. "
+        "Si Operación en campo pide revisar el ATS por la lluvia de la API, consultá también lluvia_ayer "
+        "y usá el formato B con site:null cuando el lugar siga igual. "
+        "Proponé volver a verificar solo las condiciones pertinentes según el ATS, sin dar por comprobado su estado. "
+        "En la propuesta referite al dato de la fuente sin repetir una cantidad en mm.\n"
         "A) Operación en campo avisa un cambio sin el dato necesario, como a qué punto los movieron: hacé una sola pregunta corta.\n"
         "B) Operación en campo confirma un cambio de lugar, equipo, personas, carga, clima u otra condición del trabajo, en este mensaje o "
         "completando el anterior: respondé solo con el bloque <propuesta>JSON</propuesta>. "
@@ -458,13 +468,14 @@ async def answer_turn(turn, work):
         "parte más específica y una o más frases textuales de esa parte, cada una en <cita>…</cita>.\n"
         "D) Es administrativo o ajeno al trabajo: aclaralo en una frase, sin marca, citas ni propuesta.\n"
         "Nunca des por guardado un cambio. El Responsable decide y Operación en campo verifica. "
-        "No uses herramientas: todo lo necesario está acá.\n\n"
+        "Usá solo lluvia_ayer y únicamente cuando corresponda a la regla meteorológica.\n\n"
         f"Partes del ATS (id: título): {json.dumps(sections, ensure_ascii=False)}\n"
         f"Trabajo: {work.task}. Lugar actual: {work.site or 'sin definir'}. Notas vigentes: {notes}\n\n"
         f"ATS:\n{ats_prompt(version)}\n\nMensaje de la cuadrilla:\n{turn.message}"
     )
     try:
-        text = await chat.ask(prompt, work.code)
+        with weather.for_turn(work.code, work.site) as rainfall:
+            text = await chat.ask(prompt, work.code)
     except ChatBusy:
         return {"error": "Ya hay una consulta en curso."}, 409
     except TimeoutError:
@@ -478,10 +489,15 @@ async def answer_turn(turn, work):
     text = quote_pattern.sub("", ats_target_pattern.sub("", text))
     cited = set(source_pattern.findall(text))
     allowed = {source["code"]: source for source in references}
+    if rainfall.consulted:
+        allowed[RAIN_SOURCE] = rainfall.source()
+        cited.add(RAIN_SOURCE)
     if cited - allowed.keys():
         return {"error": "La respuesta citó una fuente ajena al caso. Volvé a consultar."}, 422
     if marker and not can_report:
-        return {"text": "Pedile a Operación en campo que reporte el cambio en este chat."}, 200
+        if not rainfall.consulted:
+            return {"text": "Pedile a Operación en campo que reporte el cambio en este chat."}, 200
+        marker = ""
     data = None
     if marker:
         try:
@@ -494,9 +510,12 @@ async def answer_turn(turn, work):
             return {"error": "El agente devolvió una propuesta inválida. Volvé a consultar."}, 422
         count = len(data["changes"])
         text = "Cambia 1 parte del ATS. ¿La actualizo así?" if count == 1 else f"Cambian {count} partes del ATS. ¿Las actualizo así?"
-    sources = [{field: ref[field] for field in source_fields} for ref in references if ref["code"] in cited]
+    sources = [source for code, source in allowed.items() if code in cited]
     # La interfaz muestra las fuentes por su nombre.
     text = re.sub(r"[ \t]*" + source_pattern.pattern, "", text)
+    if rainfall.consulted:
+        follow_up = text if data else "Operación en campo puede pedir una revisión del ATS por esta lluvia."
+        text = f"{rainfall.summary}\n\n{follow_up}"
     reply = {
         "text": text.strip() or "Esto dice el ATS:", "sources": sources, "proposal": None,
         "ats_target": data["changes"][0]["step"] if data else target,

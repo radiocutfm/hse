@@ -62,27 +62,28 @@ async def lens_server():
 async def launch(app, command, port, open_browser):
     from . import urls
 
+    weather = urls.weather
+    base_url = f"http://{LOOPBACK}:{port}"
+    server = uvicorn.Server(uvicorn.Config(weather.mount(app), host=LOOPBACK, port=port, lifespan="off"))
     with tempfile.TemporaryDirectory(prefix="hse-acp-") as cwd:
-        async with lens_server() as lens_url:
-            agent = AgentChat(cwd, lens_url)
-            async with spawn_agent_process(agent, *command, cwd=cwd) as (connection, _):
-                await agent.connect(connection)
-                urls.chat = agent
-                server = uvicorn.Server(uvicorn.Config(
-                    app, host=LOOPBACK, port=port, lifespan="off",
-                ))
-                try:
+        async with lens_server() as lens_url, weather.server.session_manager.run():
+            running = asyncio.create_task(server.serve())
+            try:
+                while not server.started and not running.done():
+                    await asyncio.sleep(0.05)
+                if running.done():
+                    return
+                agent = AgentChat(cwd, lens_url, weather.connection(base_url))
+                async with spawn_agent_process(agent, *command, cwd=cwd) as (connection, _):
+                    await agent.connect(connection)
+                    urls.chat = agent
                     if open_browser:
-                        running = asyncio.create_task(server.serve())
-                        while not server.started and not running.done():
-                            await asyncio.sleep(0.05)
-                        if server.started:
-                            await asyncio.to_thread(webbrowser.open, f"http://{LOOPBACK}:{port}/")
-                        await running
-                    else:
-                        await server.serve()
-                finally:
-                    urls.chat = None
+                        await asyncio.to_thread(webbrowser.open, base_url)
+                    await running
+            finally:
+                urls.chat = None
+                server.should_exit = True
+                await running
 
 
 def main():

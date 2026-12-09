@@ -13,9 +13,9 @@ class ChatBusy(Exception):
 
 
 class AgentChat(Client):
-    def __init__(self, cwd: Path, lens_url: str):
+    def __init__(self, cwd: Path, lens_url: str, *mcp_servers: HttpMcpServer):
         self.cwd = cwd
-        self.lens = HttpMcpServer(name="hse-kb", url=lens_url, headers=[], type="http")
+        self.mcp_servers = [HttpMcpServer(name="hse-kb", url=lens_url, headers=[], type="http"), *mcp_servers]
         self.connection = None
         self.session_id = None
         self.sessions = {}
@@ -56,7 +56,7 @@ class AgentChat(Client):
 
     async def new_session(self):
         response = await asyncio.wait_for(
-            self.connection.new_session(cwd=str(self.cwd), mcp_servers=[self.lens]), timeout=25,
+            self.connection.new_session(cwd=str(self.cwd), mcp_servers=self.mcp_servers), timeout=25,
         )
         self.session_id = response.session_id
 

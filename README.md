@@ -37,11 +37,15 @@ Abrí el mismo ATS con las dos cuentas. Los mensajes muestran quién los escribi
 
 | Paso | Acción | Resultado esperado |
 | --- | --- | --- |
-| 1. Elegir el ATS | En el inicio, abrí **Traslado de una pileta de lodo vacía**. | Aparecen **W-01**, **D-01**, la revisión 1 y el ATS completo de referencia si se importó desde `knowledge/ats-pileta-general.md`. El pronóstico está marcado como simulado. |
+| 1. Elegir el ATS | En el inicio, abrí **Traslado de una pileta de lodo vacía**. | Aparecen **W-01**, **D-01**, la revisión 1 y el ATS completo de referencia si se importó desde `knowledge/ats-pileta-general.md`. |
 | 2. Consultar el ATS | Desde cualquiera de las cuentas, preguntá qué hay que confirmar al llegar al destino. | Ambas ven la consulta y la respuesta. Tocá **Ver en el ATS** para abrir el paso citado. |
 | 3. Cambiar el destino | Como `campo`, escribí «Nos movieron la descarga a D-02. Todavía no revisamos el terreno ni los apoyos». | Las dos cuentas ven la propuesta con el antes, el después y una cita textual del paso 9. |
 | 4. Guardar el cambio | Como `responsable`, aceptá la propuesta o editá el texto antes de guardarla. | El encabezado muestra **D-02**, revisión 2 y **Sin verificar**. Ambas cuentas ven el cambio aceptado. |
 | 5. Registrar el resultado | Como `campo`, elegí **Registrar resultado** y guardá. Para registrar un desvío, ingresá una nota. | Ambas cuentas ven el resultado con el usuario que lo registró. Recargar conserva el chat y el resultado. |
+
+### Consultar el clima
+
+Desde cualquiera de las cuentas, preguntá por el tiempo en lenguaje natural. Por ejemplo, «¿Hubo precipitaciones en la locación?» o «¿Cuál fue el acumulado pluvial del día anterior?». El agente consulta la herramienta MCP `lluvia_ayer` y muestra **18 mm de lluvia acumulada ayer**, con la fecha local, la ubicación y un enlace a la fuente simulada. Como Campo, podés seguir con «Revisemos el ATS por esa lluvia». El agente puede proponer verificaciones con una cita del ATS y la fuente meteorológica. Responsable decide si se guarda una revisión y Campo registra el resultado.
 
 ## Estructura y estado
 
