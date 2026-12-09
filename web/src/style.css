@@ -237,3 +237,24 @@ mark { padding: 2px 4px; border-radius: 6px; color: inherit; background: var(--q
   .ats, .source-document { flex: none; height: 60dvh; }
   .conversation { height: 85dvh; }
 }
+
+/* Dictado */
+.composer-actions { display: flex; align-items: center; gap: 8px; }
+.voice-button { display: grid; place-items: center; width: 52px; height: 52px; border: 2px solid var(--line); border-radius: 26px; color: var(--ink); background: white; }
+.voice-button:hover:not(:disabled) { border-color: var(--blue); color: var(--blue); }
+.voice-button:disabled { opacity: .55; }
+.voice-button svg { width: 24px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.voice-button.recording { border-color: var(--failed); color: white; background: var(--failed); animation: voice-pulse 1.4s ease-in-out infinite; }
+.voice-button.recording svg { fill: currentColor; stroke: none; }
+.voice-timer { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--failed); }
+.voice-error { max-width: 180px; font-size: .85rem; line-height: 1.2; color: var(--failed); }
+.voice-spinner { width: 22px; height: 22px; border: 3px solid var(--blue-soft); border-top-color: var(--blue); border-radius: 50%; animation: voice-spin .8s linear infinite; }
+@keyframes voice-pulse { 50% { box-shadow: 0 0 0 6px rgb(179 38 30 / .2); } }
+@keyframes voice-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .voice-button.recording, .voice-spinner { animation: none; } }
+.listen { display: inline-flex; align-items: center; gap: 8px; margin-top: 6px; }
+.listen-button { display: inline-flex; align-items: center; gap: 6px; }
+.listen-button svg { width: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.listen-button.playing { border-color: var(--blue); color: var(--blue); }
+.listen-button.playing svg { fill: currentColor; stroke: none; }
+.message-links .listen { margin-top: 0; }

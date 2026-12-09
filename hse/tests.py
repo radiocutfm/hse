@@ -377,3 +377,54 @@ class AgentChatTests(SimpleTestCase):
                 sessionUpdate="agent_message_chunk", content=text_block(text),
             ))
         self.assertEqual("".join(chat.chunks), "Voy a consultar.\n\nRevisá el destino.")
+
+
+@patch("hse.voice.KEY_FILE", Path("/nonexistent/elevenlabs.key"))
+class VoiceTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        seed_accounts()
+        cls.field = get_user_model().objects.get(username=AtsRole.FIELD)
+
+    def setUp(self):
+        self.client.force_login(self.field)
+        self.async_client.force_login(self.field)
+
+    def test_status_depends_on_key(self):
+        with patch.dict("os.environ", {"ELEVENLABS_API_KEY": ""}):
+            self.assertEqual(self.client.get("/api/voice").json(), {"enabled": False})
+        with patch.dict("os.environ", {"ELEVENLABS_API_KEY": "clave"}):
+            self.assertEqual(self.client.get("/api/voice").json(), {"enabled": True})
+
+    def test_requires_login(self):
+        self.assertEqual(Client().get("/api/voice").status_code, 401)
+
+    async def test_transcribes_audio_with_key_kept_on_server(self):
+        response = SimpleNamespace(status_code=200, json=lambda: {"text": " Nos movieron la descarga a D-02. "})
+        with patch.dict("os.environ", {"ELEVENLABS_API_KEY": "clave"}), \
+                patch("httpx.AsyncClient.post", new=AsyncMock(return_value=response)) as sent:
+            result = await self.async_client.post(
+                "/api/voice/transcribe", data=b"x" * 2000, content_type="audio/webm",
+            )
+        self.assertEqual(result.json(), {"text": "Nos movieron la descarga a D-02."})
+        self.assertEqual(sent.call_args.kwargs["headers"], {"xi-api-key": "clave"})
+        self.assertEqual(sent.call_args.kwargs["data"]["language_code"], "spa")
+
+    async def test_rejects_without_key_or_wrong_format(self):
+        with patch.dict("os.environ", {"ELEVENLABS_API_KEY": ""}):
+            result = await self.async_client.post("/api/voice/transcribe", data=b"x", content_type="audio/webm")
+        self.assertEqual(result.status_code, 503)
+        with patch.dict("os.environ", {"ELEVENLABS_API_KEY": "clave"}):
+            result = await self.async_client.post("/api/voice/transcribe", data=b"x", content_type="text/plain")
+        self.assertEqual(result.status_code, 400)
+
+    async def test_speaks_reply_without_marks(self):
+        response = SimpleNamespace(status_code=200, content=b"mp3")
+        with patch.dict("os.environ", {"ELEVENLABS_API_KEY": "clave"}), \
+                patch("httpx.AsyncClient.post", new=AsyncMock(return_value=response)) as sent:
+            result = await self.async_client.post(
+                "/api/voice/speak", data={"text": "**Paso 9** [ATS:paso-9]: revisá «el terreno»."},
+                content_type="application/json",
+            )
+        self.assertEqual((result.status_code, result["Content-Type"], result.content), (200, "audio/mpeg", b"mp3"))
+        self.assertEqual(sent.call_args.kwargs["json"]["text"], "Paso 9: revisá el terreno.")

@@ -29,6 +29,8 @@ uv run python manage.py changepassword responsable
 uv run python manage.py changepassword campo
 ```
 
+Para dictar los mensajes, guardá la clave de ElevenLabs en `.local/elevenlabs.key` (git lo ignora) o iniciá el chat con `ELEVENLABS_API_KEY` en el entorno. El botón del micrófono graba hasta 90 segundos. Django envía el audio a ElevenLabs Speech to Text (`scribe_v2`, español; se cambia con `ELEVENLABS_STT_MODEL`) y envía el texto al chat como un mensaje escrito. La respuesta a un mensaje dictado se escucha en voz alta (`eleven_flash_v2_5`; la voz se cambia con `ELEVENLABS_VOICE_ID`). La clave no llega al navegador. Sin clave, el botón no aparece.
+
 Abrí dos perfiles de navegador, o una ventana normal y otra de incógnito. Entrá al mismo ATS como `responsable` y como `campo`. Ambos pueden escribir en el chat. **Responsable** acepta, edita o rechaza las propuestas. **Responsable de operación en campo** reporta cambios y registra los resultados de las verificaciones.
 
 ## Caso de prueba manual

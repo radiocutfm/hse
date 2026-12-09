@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { ListenButton } from "./voice";
 import { createRoot } from "react-dom/client";
 import { AssistantRuntimeProvider, useAuiState, useExternalStoreRuntime, type ThreadMessageLike } from "@assistant-ui/react";
 import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
@@ -36,14 +37,16 @@ function MessageExtras({ code, work, role, onSave, onNavigate, onOpenSource }: {
   const excerpt = useAuiState((s) => s.message.metadata?.custom?.atsExcerpt) as { title: string; markdown: string } | undefined;
   if (proposal) {
     return <>
+      <ListenButton />
       <ProposalCard proposal={proposal} workCode={code} work={work} role={role} onSave={onSave} onShowAts={onNavigate} />
       {sources && <SourceLinks sources={sources} onOpen={onOpenSource} />}
     </>;
   }
   const title = target && work?.ats_reference?.targets[target];
-  if (!title && !sources?.length) return null;
+  if (!title && !sources?.length) return <ListenButton />;
   return (
     <div className="message-links">
+      <ListenButton />
       {excerpt && <AtsExcerpt {...excerpt} />}
       {sources && <SourceLinks sources={sources} onOpen={onOpenSource} />}
       {title && <button className="btn" type="button" onClick={() => onNavigate(target)}>Ver en el ATS: {title}</button>}

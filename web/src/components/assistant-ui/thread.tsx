@@ -14,6 +14,7 @@ import {
   type ToolCallMessagePartComponent,
 } from "@assistant-ui/react";
 import {PendingActivity} from "../../activity_view";
+import { VoiceButton } from "../../voice";
 
 type ThreadProps = {
   Text: TextMessagePartComponent;
@@ -209,6 +210,9 @@ function Composer({
       />
       <div className="composer-actions">
         {addAttachment}
+        <AuiIf condition={(s) => !s.composer.canCancel}>
+          <VoiceButton disabled={composerBlocked} />
+        </AuiIf>
         <AuiIf condition={(s) => !s.composer.canCancel}>
           <ComposerPrimitive.Send className="send-button" aria-label="Enviar">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>

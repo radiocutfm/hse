@@ -19,6 +19,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from .accounts import ats_access, end_session, session
 from .agent import ChatBusy
+from .voice import speak, transcribe, voice_status
 from .demo import WORK_CODE
 from .models import AtsRole, AtsVersion, ChangeProposal, ChatTurn, Observation, Review, Verification, Work
 from .settings import ROOT
@@ -52,7 +53,7 @@ def index(request):
     response = asset("index.html")
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
-        "img-src 'self' data:; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
+        "img-src 'self' data:; font-src 'self' data:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'"
     )
     return response
 
@@ -562,6 +563,9 @@ urlpatterns = [
     path("api/works", work_list),
     path("api/work/<slug:code>", work_detail),
     path("api/chat", conversation),
+    path("api/voice", voice_status),
+    path("api/voice/transcribe", transcribe),
+    path("api/voice/speak", speak),
     path("api/work/W-01/ats-reference", ats_reference),
     path("api/work/<slug:code>/decisions", decide),
     path("api/work/<slug:code>/verifications/<int:pk>", record_verification),
