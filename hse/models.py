@@ -93,8 +93,8 @@ class ChangeProposal(models.Model):
 
 class Verification(models.Model):
     class State(models.TextChoices):
-        PENDING = "pending", "Pendiente"
-        VERIFIED = "verified", "Verificada"
+        PENDING = "pending", "Sin verificar"
+        VERIFIED = "verified", "Sin desvíos"
         FAILED = "failed", "Con desvío"
 
     version = models.ForeignKey(AtsVersion, related_name="verifications", on_delete=models.PROTECT)

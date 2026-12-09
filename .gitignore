@@ -8,6 +8,8 @@ __pycache__/
 !/knowledge/conf.py
 !/knowledge/index.md
 !/knowledge/pileta.md
+!/knowledge/ats-pileta-general.md
+!/knowledge/ats-traileres.md
 /data/
 /web/dist/
 /web/node_modules/

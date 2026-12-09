@@ -1,0 +1,72 @@
+export type Source = { code: string; title: string; revision: string; text: string };
+
+export type Proposal = {
+  id: number;
+  version: number;
+  title: string;
+  site: string;
+  previous_site: string | null;
+  before: string;
+  after: string;
+  reason: string;
+  ats_quote: string | null;
+  sources: Source[];
+};
+
+export type Verification = {
+  id: number;
+  step_id: string;
+  site: string;
+  question: string;
+  state: "pending" | "verified" | "failed";
+  checked_by: string;
+  checked_at: string | null;
+  evidence: string;
+};
+
+export type AtsReference = { markdown: string; targets: Record<string, string> };
+
+export type Work = {
+  code: string;
+  task: string;
+  site: string;
+  scope: string;
+  version: { number: number; steps: { id: string; title: string; description: string }[] } | null;
+  observations: { kind: string; description: string }[];
+  verifications: Verification[];
+  sources: Source[];
+  pending_proposals: Proposal[];
+  ats_reference: AtsReference | null;
+};
+
+export type WorkSummary = {
+  code: string;
+  task: string;
+  scope: string;
+  site: string;
+  revision: number | null;
+  state: Verification["state"] | null;
+};
+
+export async function post(url: string, body: unknown, signal?: AbortSignal) {
+  const csrf = document.cookie.match(/(?:^|; )csrftoken=([^;]+)/)?.[1] ?? "";
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!response.headers.get("content-type")?.includes("application/json")) {
+    throw new Error("El servidor no pudo procesar el pedido.");
+  }
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
+}
+
+// Lens antepone el título y la línea con el código del fragmento al texto.
+export function sourceBody(source: Source) {
+  return source.text.split(/\n{2,}/)
+    .filter((part) => part.trim() !== source.title && !part.trim().startsWith(source.code))
+    .join("\n\n").trim();
+}

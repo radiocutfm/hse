@@ -12,6 +12,7 @@ from django.test import SimpleTestCase, TestCase
 from .agent import AgentChat
 from .demo import FRAGMENTS, seed
 from .models import AtsReference, AtsVersion, SourceFragment, Verification, Work
+from .urls import ats_quote
 
 
 class DemoApiTests(TestCase):
@@ -36,17 +37,20 @@ class DemoApiTests(TestCase):
         AtsVersion.objects.create(work_id="W-01", number=2, recorded_by="demo")
         with TemporaryDirectory() as directory, patch("hse.demo.Lens.open") as lens:
             lens.return_value.read.return_value = " ".join(FRAGMENTS)
-            path = Path(directory) / "ats.md"
+            path, trailers = Path(directory) / "ats.md", Path(directory) / "traileres.md"
+            trailers.write_text("---\ntitle: Tráileres\n---\n# Tráileres\n\n# Clima y suelo\n\nMirar.\n")
             path.write_text("---\ntitle: ATS\n---\n" + original)
-            seed(None, reference_path=path)
+            seed(None, reference_path=path, trailers_path=trailers)
             path.write_text("# Otro documento\n")
-            seed(None, reference_path=path)
+            seed(None, reference_path=path, trailers_path=trailers)
             path.unlink()
-            seed(None, reference_path=path)
+            seed(None, reference_path=path, trailers_path=trailers)
             response = self.client.get("/api/work/W-01/ats-reference")
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["markdown"], original)
-            self.assertEqual(response.json()["targets"]["paso-9"], "9. Preparar destino")
+            self.assertEqual(response.json()["targets"]["condiciones-previas"], "Condiciones previas")
+            self.assertEqual(self.client.get("/api/work/W-02").json()["ats_reference"]["targets"], {"clima-y-suelo": "Clima y suelo"})
+            self.assertEqual([work["code"] for work in self.client.get("/api/works").json()["works"]], ["W-01", "W-02"])
             self.assertEqual(self.client.get("/api/work/W-01").json()["ats_reference"], response.json())
             self.assertEqual(self.client.get("/api/work/W-01/ats-reference?revision=1").status_code, 404)
 
@@ -67,7 +71,7 @@ class DemoApiTests(TestCase):
             self.assertEqual(accepted.status_code, 200)
             self.assertEqual([source["code"] for source in accepted.json()["sources"]], ["F-DESTINO"])
             self.assertEqual(accepted.json()["ats_target"], "paso-9")
-            self.assertNotIn("[ATS:", accepted.json()["text"])
+            self.assertEqual(accepted.json()["text"], "Revisá el destino.")
             ask.return_value = "Revisá el documento. [ATS:inexistente]"
             unknown = await self.async_client.post(
                 "/api/chat", {"message": "¿Dónde está?"}, content_type="application/json",
@@ -80,6 +84,43 @@ class DemoApiTests(TestCase):
                 "/api/chat", {"message": "Cambió el destino."}, content_type="application/json",
             )
             self.assertEqual(rejected.status_code, 422)
+
+    def test_ats_quote_is_literal_text_from_step_nine(self):
+        version = AtsVersion.objects.get(work_id="W-01", number=1)
+        self.assertIsNone(ats_quote(version))
+        row = "| 8\\. Transporte | Choque. | Revisar terreno. |\n| 9\\. Preparar destino | Vuelco. | {} |\n"
+        for controls, expected in (
+            ("Avisar al llegar. Mirar el terreno. Delimitar.", "Avisar al llegar. Mirar el terreno."),
+            ("Delimitar el área.", None),
+            ("Mirar el **terreno**.", None),
+        ):
+            version.reference = AtsReference(pk=1, markdown=row.format(controls))
+            self.assertEqual(ats_quote(version), expected)
+
+    async def test_answers_show_the_literal_ats_text(self):
+        section, step = "Aislar el área y avisar.", "Cable sin tensión."
+        reference = await AtsReference.objects.acreate(digest="b" * 64, markdown=(
+            f"| 4\\. Enganche | Cortes. | {step} |\n\n# Emergencias\n\n{section}\n\n# Participantes y validación\n\nFirmas\n"
+        ))
+        ask = AsyncMock(return_value="Esto dice el ATS: [ATS:emergencias]")
+        with patch("hse.urls.chat", SimpleNamespace(ask=ask)):
+            async def excerpt():
+                response = await self.async_client.post(
+                    "/api/chat", {"message": "¿Cómo se hace?"}, content_type="application/json",
+                )
+                self.assertEqual(response.json()["text"], "Esto dice el ATS:")
+                return response.json()["ats_excerpt"]
+
+            self.assertIsNone(await excerpt())
+            await AtsVersion.objects.filter(work_id="W-01").aupdate(reference=reference)
+            self.assertEqual(await excerpt(), {"title": "Emergencias", "markdown": section})
+            ask.return_value = "Esto dice el ATS: [ATS:paso-4]"
+            self.assertEqual(await excerpt(), {"title": "4. Enganche", "markdown": f"Cortes.\n\n{step}"})
+            ask.return_value = f"Esto dice el ATS: [ATS:paso-4] <cita>{step}</cita><cita>Frase inventada.</cita>"
+            self.assertEqual((await excerpt())["markdown"], step)
+            ask.return_value = f"Esto dice el ATS: [ATS:emergencias] <cita>{step}</cita>"
+            self.assertEqual((await excerpt())["markdown"], section)
+        self.assertIn(step, ask.call_args.args[0])
 
     async def test_proposal_keeps_cited_source_after_it_changes(self):
         base = await AtsVersion.objects.aget(work_id="W-01", number=1)
@@ -157,6 +198,8 @@ class DemoApiTests(TestCase):
         reloaded = (await self.async_client.get("/api/work/W-01")).json()
         self.assertEqual(reloaded["pending_proposals"], proposals[::-1])
         self.assertEqual(second["before"], "Revisar D-01")
+        self.assertEqual(second["previous_site"], "D-01")
+        self.assertIsNone(second["ats_quote"])
         self.assertEqual(second["sources"][0]["code"], "F-DESTINO")
         url = "/api/work/W-01/decisions"
         rejected = {"proposal_id": first["id"], "decision": "rejected"}
@@ -167,6 +210,9 @@ class DemoApiTests(TestCase):
         invalid = {**verification, "checked_by": " "}
         self.assertEqual((await self.async_client.post(
             verification_url, invalid, content_type="application/json",
+        )).status_code, 400)
+        self.assertEqual((await self.async_client.post(
+            verification_url, {**verification, "state": "failed", "evidence": " "}, content_type="application/json",
         )).status_code, 400)
         for _ in range(2):
             self.assertEqual((await self.async_client.post(
@@ -194,7 +240,7 @@ class DemoApiTests(TestCase):
             reference = await self.async_client.get(f"/api/work/W-01/ats-reference?revision={number}")
             self.assertEqual(reference.json()["markdown"], markdown)
         self.assertEqual(await AtsReference.objects.acount(), 1)
-        self.assertNotIn(markdown, chat.ask.call_args.args[0])
+        self.assertIn(markdown, chat.ask.call_args.args[0])
         self.assertEqual(result["site"], "D-02")
         self.assertEqual(result["version"]["number"], 2)
         self.assertEqual(result["version"]["steps"][0], base.steps[0])
@@ -213,6 +259,22 @@ class DemoApiTests(TestCase):
 
 
 class AgentChatTests(SimpleTestCase):
+    async def test_each_work_keeps_its_own_session(self):
+        chat = AgentChat(Path("."), "http://localhost/mcp")
+        asked = []
+
+        async def prompt(session_id, prompt):
+            asked.append(session_id)
+            chat.chunks.append("Listo.")
+
+        chat.connection = SimpleNamespace(
+            prompt=prompt, new_session=AsyncMock(side_effect=[SimpleNamespace(session_id=name) for name in "ab"]),
+        )
+        await chat.new_session()
+        for work in ("W-01", "W-02", "W-01", "W-02"):
+            await chat.ask("Hola", work)
+        self.assertEqual(asked, ["a", "b", "a", "b"])
+
     async def test_messages_are_separated_across_tool_calls(self):
         chat = AgentChat(Path("."), "http://localhost/mcp")
         chat.session_id = "test"

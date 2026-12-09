@@ -26,6 +26,9 @@ type ThreadProps = {
   addAttachment: ReactNode;
   contextControls?: ReactNode;
   suggestions?: ReactNode;
+  // Contenido previo a los mensajes, por ejemplo lo que quedó pendiente antes de recargar.
+  leading?: ReactNode;
+  welcomeTitle?: string;
   welcomeText?: string;
   inputPlaceholder?: string;
   messageExtras?: (id: string) => ReactNode;
@@ -55,6 +58,8 @@ export function Thread({
   pendingResponse,
   composerBlocked,
   composerNotice,
+  leading,
+  welcomeTitle = "¿En qué te ayudo?",
   welcomeText = "Consulta información o pide una acción.",
   inputPlaceholder = "Escribe tu mensaje…",
 }: ThreadProps) {
@@ -71,11 +76,12 @@ export function Thread({
           <ThreadPrimitive.Empty>
             <div className="welcome">
               {assistantLogo && <img className="welcome-logo" src={assistantLogo} alt="" />}
-              ¿En qué te ayudo?
+              {welcomeTitle}
               <p>{welcomeText}</p>
               {suggestions}
             </div>
           </ThreadPrimitive.Empty>
+          {leading}
           <div data-slot="aui_message-group">
             <ThreadPrimitive.Messages>
               {() => <ThreadMessage Text={Text} Reasoning={Reasoning} ToolFallback={ToolFallback} ToolGroup={ToolGroup} messageExtras={messageExtras} assistantName={assistantName} assistantLogo={assistantLogo} trailing={trailing} />}
@@ -201,8 +207,8 @@ function Composer({
       <div className="composer-actions">
         {addAttachment}
         <AuiIf condition={(s) => !s.composer.canCancel}>
-          <ComposerPrimitive.Send className="send-button btn btn-primary">
-            Enviar
+          <ComposerPrimitive.Send className="send-button" aria-label="Enviar">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
           </ComposerPrimitive.Send>
         </AuiIf>
         <AuiIf condition={(s) => s.composer.canCancel}>
