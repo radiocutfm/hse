@@ -21,7 +21,7 @@ from .accounts import ats_access, end_session, session
 from .agent import ChatBusy
 from .voice import speak, transcribe, voice_status
 from .demo import WORK_CODE
-from .models import AtsRole, AtsVersion, ChangeProposal, ChatTurn, Observation, Review, Verification, Work
+from .models import AtsRole, AtsVersion, ChangeProposal, ChatTurn, Observation, Operation, Review, Verification, Work
 from .settings import ROOT
 from .weather import RAIN_SOURCE, WeatherSource
 
@@ -180,6 +180,22 @@ def selected_revision(request, code):
     return get_object_or_404(versions, number=int(number))
 
 
+def latest_operation(version):
+    return version.operations.order_by("-pk").first() if version else None
+
+
+def operation_detail(operation, version):
+    checks = list(operation.checks.order_by("pk").values(*verification_fields))
+    titles = ats_sections(version)
+    for check in checks:
+        check["title"] = titles.get(check["step_id"], check["step_id"])
+    phase = "checking" if any(check["state"] == Verification.State.PENDING for check in checks) else "comments"
+    return {
+        "id": operation.pk, "revision": version.number, "site": operation.site, "started_by": operation.started_by,
+        "phase": "closed" if operation.closed_at else phase, "checks": checks,
+    }
+
+
 @never_cache
 @require_GET
 @ats_access()
@@ -187,7 +203,8 @@ def work_list(request):
     works = []
     for work in Work.objects.order_by("code"):
         version = work.versions.order_by("-number").first()
-        states = set(version.verifications.values_list("state", flat=True)) if version else set()
+        operation = latest_operation(version)
+        states = set(version.verifications.filter(operation=operation).values_list("state", flat=True)) if version else set()
         works.append({
             "code": work.code, "task": work.task, "scope": work.scope, "site": work.site,
             "revision": version.number if version else None,
@@ -203,7 +220,9 @@ def work_list(request):
 def work_detail(request, code):
     work = get_object_or_404(Work, pk=code)
     version = selected_revision(request, code)
-    checks = list(version.verifications.values(*verification_fields)) if version else []
+    checks = list(version.verifications.filter(operation__isnull=True).values(*verification_fields)) if version else []
+    operation = latest_operation(version)
+    execution = operation_detail(operation, version) if operation else None
     history = "revision" in request.GET
     pending = [] if history or not version else Review.objects.filter(
         base=version, observation__isnull=False, proposals__decision=ChangeProposal.Decision.PENDING,
@@ -212,13 +231,14 @@ def work_detail(request, code):
     return JsonResponse({
         "ats_reference": reference_detail(version),
         "chat": [] if history else chat_history(work),
+        "operation": execution,
         "pending_proposals": [
             review_detail(review, work) for review in pending
         ],
         "code": work.code,
         "task": work.task,
-        "site": checked_site if history else work.site,
-        "state": overall_state({check["state"] for check in checks}),
+        "site": (operation.site if operation else checked_site) if history else work.site,
+        "state": overall_state({check["state"] for check in (execution["checks"] if execution else checks)}),
         "scope": work.scope,
         "context": work.context,
         "version": (
@@ -252,6 +272,36 @@ def save_review(turn, work, version, data, reply):
     turn.reply = {**reply, "proposal": review_detail(review, work)}
     turn.save(update_fields=["review", "reply"])
     return turn.reply
+
+
+@sync_to_async
+@transaction.atomic
+def start_operation(turn):
+    Work.objects.filter(pk=turn.work_id).update(site=F("site"))
+    version = AtsVersion.objects.filter(work_id=turn.work_id).select_related("reference", "work").order_by("-number").first()
+    steps = ats_steps(version)
+    if not steps:
+        return {"error": "Cargá un ATS con pasos antes de iniciar la operación."}, 409
+    if version.operations.filter(closed_at__isnull=True).exists():
+        return {"text": "Ya hay una operación abierta. Podés seguir con sus verificaciones en el chat."}, 200
+
+    operation = Operation.objects.create(version=version, site=version.work.site, started_by=turn.author.get_username())
+    questions = dict(version.verifications.filter(operation__isnull=True).values_list("step_id", "question"))
+    sections = [target for target in ats_sections(version) if target in questions and target not in steps]
+    ordered_steps = sorted(steps, key=lambda step: int(step.removeprefix("paso-")))
+    Verification.objects.bulk_create([
+        Verification(
+            version=version, operation=operation, step_id=step, site=operation.site,
+            question=questions.get(step, "¿Se completó este paso conforme al ATS?"),
+        )
+        for step in (*sections, *ordered_steps)
+    ])
+    turn.reply = {
+        "text": f"Registré el aviso de inicio con la revisión {version.number}. Completá las verificaciones en orden.",
+        "operation_started": operation.pk,
+    }
+    turn.save(update_fields=["reply"])
+    return turn.reply, 200
 
 
 def parse_changes(raw, version, current_site, message):
@@ -335,7 +385,7 @@ def decide(request, code):
                 ],
                 recorded_by=request.ats_account["username"],
             )
-            for check in base.verifications.exclude(step_id__in=changes):
+            for check in base.verifications.filter(operation__isnull=True).exclude(step_id__in=changes):
                 check.pk, check.version = None, result
                 if check.site != site:
                     # Lo revisado en otro lugar se vuelve a revisar en el nuevo.
@@ -371,8 +421,10 @@ def record_verification(request, code, pk):
         if not Work.objects.filter(pk=code).update(site=F("site")):
             raise Http404
         check = get_object_or_404(
-            Verification.objects.select_related("version"), pk=pk, version__work_id=code,
+            Verification.objects.select_related("version", "operation"), pk=pk, version__work_id=code,
         )
+        if check.operation is None:
+            return JsonResponse({"error": "Avisá el inicio de la operación para registrar verificaciones."}, status=409)
         result = (state, request.ats_account["username"], note.strip())
         if check.state != Verification.State.PENDING:
             if (check.state, check.checked_by, check.evidence) == result:
@@ -380,10 +432,53 @@ def record_verification(request, code, pk):
             return JsonResponse({"error": "Esta verificación ya tiene un resultado."}, status=409)
         if AtsVersion.objects.filter(work_id=code, number__gt=check.version.number).exists():
             return JsonResponse({"error": "El ATS cambió. Registrá el resultado en la revisión actual."}, status=409)
+        pending = check.operation.checks.filter(state=Verification.State.PENDING)
+        if check.operation.closed_at or pending.order_by("pk").first() != check:
+            return JsonResponse({"error": "Completá primero el paso anterior de la operación."}, status=409)
         check.state, check.checked_by, check.evidence = result
         check.checked_at = timezone.now()
-        check.save(update_fields=["state", "checked_by", "checked_at", "evidence"])
+        saved = {"state": check.state, "checked_by": check.checked_by, "checked_at": check.checked_at, "evidence": check.evidence}
+        check.save(update_fields=saved)
+        check.version.verifications.filter(operation__isnull=True, step_id=check.step_id).update(**saved)
+        if not pending.exists():
+            ChatTurn.objects.create(
+                work_id=code, author=request.user, role=AtsRole.FIELD, message="",
+                reply={"text": "Ya se registraron todas las comprobaciones. ¿Qué observaciones o comentarios querés dejar sobre la operación?",
+                       "operation_closing": check.operation_id},
+            )
     return JsonResponse({"state": check.state})
+
+
+@require_POST
+@ats_access(AtsRole.FIELD)
+@transaction.atomic
+def close_operation(request, code, pk):
+    try:
+        comments = json.loads(request.body)["comments"]
+        if not isinstance(comments, str) or len(comments.strip()) > 2000:
+            raise ValueError
+        comments = comments.strip()
+    except (KeyError, TypeError, ValueError):
+        return JsonResponse({"error": "Ingresá observaciones de hasta 2000 caracteres."}, status=400)
+    if not Work.objects.filter(pk=code).update(site=F("site")):
+        raise Http404
+    operation = get_object_or_404(Operation.objects.select_related("version"), pk=pk, version__work_id=code)
+    author = request.ats_account["username"]
+    if operation.closed_at:
+        if (comments, author) == (operation.comments, operation.closed_by):
+            return JsonResponse({"phase": "closed"})
+        return JsonResponse({"error": "La operación ya está cerrada."}, status=409)
+    if AtsVersion.objects.filter(work_id=code, number__gt=operation.version.number).exists():
+        return JsonResponse({"error": "El ATS cambió. La operación pertenece a una revisión anterior."}, status=409)
+    if operation.checks.filter(state=Verification.State.PENDING).exists():
+        return JsonResponse({"error": "Completá todos los pasos para cerrar la operación."}, status=409)
+    operation.comments, operation.closed_by, operation.closed_at = comments, author, timezone.now()
+    operation.save(update_fields=["comments", "closed_by", "closed_at"])
+    ChatTurn.objects.create(
+        work_id=code, author=request.user, role=AtsRole.FIELD, message=comments or "Sin observaciones.",
+        reply={"text": f"Registré el cierre de la operación de la revisión {operation.version.number}."},
+    )
+    return JsonResponse({"phase": "closed"})
 
 
 @never_cache
@@ -402,6 +497,9 @@ async def conversation(request):
     try:
         payload = json.loads(request.body)
         message = payload["message"]
+        action = payload.get("action")
+        if action not in (None, "start_operation"):
+            raise ValueError
         if not isinstance(message, str) or not (1 <= len(message.strip()) <= 4000):
             raise ValueError
         work_code = payload.get("work", WORK_CODE)
@@ -409,7 +507,9 @@ async def conversation(request):
             raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError):
         return JsonResponse({"error": "Ingresá un mensaje de 1 a 4000 caracteres."}, status=400)
-    if chat is None:
+    if action and request.ats_account["role"] != AtsRole.FIELD:
+        return JsonResponse({"error": "El inicio lo registra Operación en campo."}, status=403)
+    if not action and chat is None:
         return JsonResponse({"error": "Iniciá el servidor con un agente ACP desde la CLI."}, status=503)
     work = await Work.objects.filter(pk=work_code).afirst()
     if work is None:
@@ -419,7 +519,7 @@ async def conversation(request):
     )
     try:
         async with turn_lock:
-            reply, status = await answer_turn(turn, work)
+            reply, status = await (start_operation(turn) if action else answer_turn(turn, work))
             if not reply.get("proposal"):
                 await ChatTurn.objects.filter(pk=turn.pk, reply__isnull=True).aupdate(reply=reply)
     except asyncio.CancelledError:
@@ -464,6 +564,9 @@ async def answer_turn(turn, work):
     prompt = (
         f"Asistís a una cuadrilla con el ATS simulado {work.code}. Respondé en español, breve y sin deliberar de más. "
         f"Escribe {turn.author.get_username()} ({AtsRole(turn.role).label}). {role_instruction}\n"
+        "Si Operación en campo avisa que ya empieza o que va a iniciar ahora la operación, "
+        "respondé solo <operacion>iniciar</operacion>. Para una consulta, una planificación futura "
+        "o un reporte de cambios, seguí el caso correspondiente. Registrar inicio abre la lista de comprobaciones.\n"
         "El mensaje es uno de estos casos. Si preguntan por el clima o mencionan la lluvia de la API, "
         "aplicá primero la regla meteorológica.\n"
         f"E) Si preguntan por novedades del clima o cuántos mm llovieron ayer, llamá a lluvia_ayer "
@@ -504,6 +607,10 @@ async def answer_turn(turn, work):
     except Exception:
         logger.exception("Falló el turno ACP")
         return {"error": "El agente ACP no pudo completar el turno."}, 502
+    if text.strip() == "<operacion>iniciar</operacion>":
+        if not can_report:
+            return {"text": "Operación en campo registra el aviso de inicio."}, 200
+        return await start_operation(turn)
     text, marker, raw_proposal = text.partition("<propuesta>")
     target = next((value for value in ats_target_pattern.findall(text) if value in sections), None)
     quotes = quote_pattern.findall(text)
@@ -569,4 +676,5 @@ urlpatterns = [
     path("api/work/W-01/ats-reference", ats_reference),
     path("api/work/<slug:code>/decisions", decide),
     path("api/work/<slug:code>/verifications/<int:pk>", record_verification),
+    path("api/work/<slug:code>/operations/<int:pk>/comments", close_operation),
 ]

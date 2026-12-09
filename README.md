@@ -43,7 +43,8 @@ Abrí el mismo ATS con las dos cuentas. Los mensajes muestran quién los escribi
 | 2. Consultar el ATS | Desde cualquiera de las cuentas, preguntá qué hay que confirmar al llegar al destino. | Ambas ven la consulta y la respuesta. Tocá **Ver en el ATS** para abrir el paso citado. |
 | 3. Cambiar el destino | Como `campo`, escribí «Nos movieron la descarga a D-02. Todavía no revisamos el terreno ni los apoyos». | Las dos cuentas ven la propuesta con el antes, el después y una cita textual del paso 9. |
 | 4. Guardar el cambio | Como `responsable`, aceptá la propuesta o editá el texto antes de guardarla. | El encabezado muestra **D-02**, revisión 2 y **Sin verificar**. Ambas cuentas ven el cambio aceptado. |
-| 5. Registrar el resultado | Como `campo`, elegí **Registrar resultado** y guardá. Para registrar un desvío, ingresá una nota. | Ambas cuentas ven el resultado con el usuario que lo registró. Recargar conserva el chat y el resultado. |
+| 5. Avisar el inicio | Como `campo`, escribí «Iniciamos la operación» o usá **Avisar inicio**. | El chat muestra todos los pasos de la revisión vigente. Campo puede completar el primero y el resto se habilita en orden. |
+| 6. Completar y cerrar | Registrá cada resultado como `campo`. Para un desvío, ingresá una nota. | Al completar el último paso, el agente pide observaciones. Campo guarda el comentario o elige **Sin observaciones**. Ambas cuentas ven los resultados después de recargar. |
 
 ### Consultar el clima
 
@@ -60,7 +61,7 @@ Como Campo en W-01, probá «Llovió anoche. La descarga pasó de D-01 a D-02 y 
 - `knowledge/` contiene fuentes sintéticas y los dos ATS de la demo, sin datos de empresas ni personas, en Markdown. Los ATS quedan fuera del índice de Lens. Sphinx/MyST produce `knowledge/_build/lens/index.sqlite`.
 - [Plan de trabajo](docs/plan-de-trabajo.md) detalla qué se modela y el contrato para generar, aplicar y persistir propuestas de cambios.
 
-En la demo, el agente elige qué partes del ATS hay que volver a verificar cuando la cuadrilla informa un cambio de lugar, equipo, personas, carga o clima. Cada parte lleva una frase textual que el servidor comprueba. Aceptar o guardar una edición crea una revisión, deja esas partes sin verificar y conserva los controles del ATS. Si cambia el lugar, también se vuelve a verificar lo revisado en el anterior. El resultado se registra desde el chat. La creación conversacional de un ATS queda para un tramo posterior. En el admin, **ATS completos** muestra las copias guardadas en modo de solo lectura.
+En la demo, el agente elige qué partes del ATS hay que volver a verificar cuando la cuadrilla informa un cambio de lugar, equipo, personas, carga o clima. Cada parte lleva una frase textual que el servidor comprueba. Aceptar o guardar una edición crea una revisión, deja esas partes sin verificar y conserva los controles del ATS. Si cambia el lugar, también se vuelve a verificar lo revisado en el anterior. Cada operación registra sus propias comprobaciones para la revisión iniciada. Si se aprueba una revisión nueva, Campo avisa el inicio con esa revisión. En el admin, **ATS completos** muestra las copias guardadas en modo de solo lectura.
 
 ```bash
 uv run python manage.py test

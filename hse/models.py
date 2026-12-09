@@ -109,6 +109,23 @@ class ChangeProposal(models.Model):
     result = models.ForeignKey(AtsVersion, null=True, blank=True, on_delete=models.PROTECT)
 
 
+class Operation(models.Model):
+    version = models.ForeignKey(AtsVersion, related_name="operations", on_delete=models.PROTECT)
+    site = models.CharField(max_length=120)
+    started_by = models.CharField(max_length=120)
+    started_at = models.DateTimeField(auto_now_add=True)
+    closed_at = models.DateTimeField(null=True)
+    closed_by = models.CharField(max_length=120, blank=True)
+    comments = models.TextField(blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["version"], condition=models.Q(closed_at__isnull=True), name="one_open_operation_per_ats",
+            ),
+        ]
+
+
 class Verification(models.Model):
     class State(models.TextChoices):
         PENDING = "pending", "Sin verificar"
@@ -116,6 +133,7 @@ class Verification(models.Model):
         FAILED = "failed", "Con desvío"
 
     version = models.ForeignKey(AtsVersion, related_name="verifications", on_delete=models.PROTECT)
+    operation = models.ForeignKey(Operation, related_name="checks", on_delete=models.PROTECT, null=True)
     step_id = models.SlugField()
     site = models.CharField(max_length=120)
     question = models.TextField()

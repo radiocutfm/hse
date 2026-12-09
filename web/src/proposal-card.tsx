@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { post, type Proposal, type Source, type User, type Work } from "./api";
-import { VerificationStub } from "./verification";
 
 export type OpenSource = (source: Source) => void;
 
@@ -59,8 +58,6 @@ export function ProposalCard({ proposal, workCode, work, role, onSave, onShowAts
   }
   if (outcome !== null) {
     const current = work?.version?.number;
-    const checks = current === outcome
-      ? work!.verifications.filter((item) => changes.some((change) => change.step === item.step_id)) : [];
     return (
       <section className="ticket" ref={ticket} aria-label="Cambio aceptado">
         <div className="ticket-main">
@@ -82,11 +79,6 @@ export function ProposalCard({ proposal, workCode, work, role, onSave, onShowAts
             <button className="link" type="button" onClick={() => onShowAts(changes[0].step)}>Ver en el ATS</button>
           </div>
         </div>
-        {work && checks.map((item) => (
-          <VerificationStub key={item.id} item={item} workCode={workCode} canVerify={role === "campo"} onSave={() => onSave()}
-            title={single && proposal.site ? `Ahora falta verificar ${proposal.site}`
-              : work.ats_reference?.targets[item.step_id] ?? "Ahora falta verificar"} />
-        ))}
         {current !== undefined && current > outcome && (
           <p className="stub replaced">La revisión {current} reemplazó este cambio.</p>
         )}

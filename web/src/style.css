@@ -187,33 +187,31 @@ mark { padding: 2px 4px; border-radius: 6px; color: inherit; background: var(--q
 .ticket-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; font-size: 18px; }
 .ticket-foot .link { color: white; }
 .ticket :focus-visible { outline-color: currentColor; }
-.stub { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin: 0; padding: 16px 20px; border-radius: 22px; font-size: 18px; line-height: 1.35; }
-.stub.pending { color: var(--ink); background: var(--pending); }
-.stub.verified { color: var(--blue-dark); background: var(--blue-soft); }
-.stub.failed { color: white; background: var(--failed); }
-.stub.replaced { color: var(--ink); background: var(--blue-soft); }
-.stub .muted { color: inherit; }
-.stub h3 { display: flex; align-items: center; gap: 12px; font-size: 25px; }
-.leading .stub + .stub { margin-top: 10px; }
-.stub p, .message .stub p { margin: 0; }
-.ticket .stub { border-radius: 0; }
-.ticket .stub + .stub { border-top: 2px dashed rgb(18 38 58 / .35); }
-.ticket .stub + .stub::before, .ticket .stub + .stub::after { display: none; }
-.ticket .stub::before, .ticket .stub::after { content: ""; position: absolute; top: -11px; width: 22px; height: 22px; border-radius: 11px; background: white; }
-.ticket .stub::before { left: -11px; }
-.ticket .stub::after { right: -11px; }
-.stub-title { display: flex; align-items: center; gap: 12px; margin: 0; font-size: 20px; font-weight: 700; }
-.pin { width: 26px; fill: var(--ink); }
-.stub form { width: 100%; }
-.stub fieldset { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
-.stub legend { margin-bottom: 12px; padding: 0; font-size: 22px; }
-.stub label { display: grid; gap: 4px; font-size: 17px; font-weight: 600; }
-.stub input:not([type="radio"]), .stub textarea { width: 100%; padding: 10px 14px; border: 0; border-radius: 14px; background: white; font-size: 18px; font-weight: 400; resize: vertical; }
-.options { display: flex; gap: 10px; }
-.options label { display: flex; flex: 1; align-items: center; gap: 10px; min-height: 52px; padding: 0 14px; border-radius: 18px; background: white; font-size: 18px; font-weight: 700; cursor: pointer; }
+.stub.replaced { margin: 0; padding: 14px 16px; border-radius: 18px; color: var(--ink); background: var(--blue-soft); }
+.ticket .stub.replaced { border-radius: 0; }
+
+/* Comprobaciones y cierre de la operación */
+.start-operation { margin-bottom: 8px; }
+.operation-card { margin-top: 12px; padding: 16px; border-radius: 22px; background: var(--soft); }
+.operation-card h3 { margin-bottom: 6px; font-size: 22px; }
+.operation-card p { font-size: 16px; }
+.operation-steps { display: grid; gap: 6px; margin: 12px 0 0; padding: 0; list-style: none; }
+.operation-steps li { padding: 4px 10px; border-radius: 14px; background: white; }
+.operation-steps li[aria-current="step"] { background: var(--highlight); scroll-margin-block: 14px; }
+.operation-step-header { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; justify-content: space-between; }
+.operation-step-header .link { min-height: 36px; }
+.operation-step-header .state-tag { padding: 4px 9px; font-size: 14px; }
+.operation-form { width: 100%; }
+.operation-steps .operation-form { padding: 8px 0; }
+.operation-form fieldset { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.operation-form legend { margin-bottom: 8px; padding: 0; font-size: 17px; }
+.operation-form label { display: grid; gap: 4px; font-size: 16px; font-weight: 600; }
+.operation-form textarea { width: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: white; font-weight: 400; resize: vertical; }
+.operation-form fieldset > .btn { justify-self: start; }
+.options { display: flex; flex-wrap: wrap; gap: 8px; }
+.options label { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 10px; border-radius: 14px; background: white; cursor: pointer; }
 .options label:has(:checked) { box-shadow: inset 0 0 0 3px var(--ink); }
 .options input { width: 20px; height: 20px; margin: 0; accent-color: var(--ink); }
-.stub .link { padding: 0 14px; color: inherit; }
 
 @media (prefers-reduced-motion: no-preference) {
   .ticket { animation: ticket .45s cubic-bezier(.2, 1.3, .4, 1) both; }

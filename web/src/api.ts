@@ -24,6 +24,8 @@ type Reply = {
   sources?: Source[];
   ats_target?: string | null;
   ats_excerpt?: { title: string; markdown: string } | null;
+  operation_started?: number;
+  operation_closing?: number;
 };
 
 export type ChatTurn = {
@@ -45,6 +47,15 @@ export type Verification = {
   evidence: string;
 };
 
+export type Operation = {
+  id: number;
+  revision: number;
+  site: string;
+  started_by: string;
+  phase: "checking" | "comments" | "closed";
+  checks: (Verification & { title: string })[];
+};
+
 export type AtsReference = { markdown: string; targets: Record<string, string> };
 
 export type Work = {
@@ -58,6 +69,7 @@ export type Work = {
   sources: Source[];
   pending_proposals: Proposal[];
   chat: ChatTurn[];
+  operation: Operation | null;
   ats_reference: AtsReference | null;
 };
 

@@ -28,14 +28,11 @@ export function VerificationResult({ item }: { item: Verification }) {
   );
 }
 
-export function VerificationStub({ item, title, workCode, canVerify, onSave }: {
+export function VerificationForm({ item, workCode, onSave }: {
   item: Verification;
-  title: string;
   workCode: string;
-  canVerify: boolean;
   onSave: () => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [state, setState] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -55,51 +52,24 @@ export function VerificationStub({ item, title, workCode, canVerify, onSave }: {
     }
   }
 
-  if (item.state !== "pending") {
-    return (
-      <section className={`stub ${item.state}`} aria-label={`Resultado: ${title}`}>
-        <h3 role="status"><StateIcon state={item.state} />{labels[item.state]}</h3>
-        <p>{item.question}</p>
-        <VerificationResult item={item} />
-      </section>
-    );
-  }
   return (
-    <section className="stub pending" aria-label={`Verificación: ${title}`}>
-      {!open ? <>
-        <p className="stub-title">
-          <svg className="pin" aria-hidden="true" viewBox="0 0 26 32">
-            <path d="M13 0a13 13 0 0 1 13 13c0 9-13 19-13 19S0 22 0 13A13 13 0 0 1 13 0Zm0 8a5 5 0 1 0 0 10a5 5 0 1 0 0-10Z" />
-          </svg>
-          {title}
-        </p>
-        <p>{item.question}</p>
-        {canVerify
-          ? <button className="btn btn-dark" type="button" onClick={() => setOpen(true)}>Registrar resultado</button>
-          : <p>Resultado a cargo de Operación en campo.</p>}
-      </> : (
-        <form onSubmit={save}>
-          <fieldset disabled={saving}>
-            <legend>{item.question}</legend>
-            <div className="options">
-              {(["verified", "failed"] as const).map((value) => (
-                <label key={value}>
-                  <input type="radio" name="state" value={value} required checked={state === value} onChange={() => setState(value)} />
-                  {labels[value]}
-                </label>
-              ))}
-            </div>
-            <label>{state === "failed" ? "Qué encontró" : "Nota (opcional)"}
-              <textarea name="evidence" rows={1} maxLength={2000} required={state === "failed"} />
+    <form className="operation-form" onSubmit={save}>
+      <fieldset disabled={saving}>
+        <legend>{item.question}</legend>
+        <div className="options">
+          {(["verified", "failed"] as const).map((value) => (
+            <label key={value}>
+              <input type="radio" name="state" value={value} required checked={state === value} onChange={() => setState(value)} />
+              {labels[value]}
             </label>
-            {error && <p className="error" role="alert">{error}</p>}
-            <div className="actions">
-              <button className="btn btn-dark">Guardar</button>
-              <button className="link" type="button" onClick={() => { setOpen(false); setState(""); setError(""); }}>Cancelar</button>
-            </div>
-          </fieldset>
-        </form>
-      )}
-    </section>
+          ))}
+        </div>
+        <label>{state === "failed" ? "Qué desvío encontraste" : "Nota (opcional)"}
+          <textarea name="evidence" rows={1} maxLength={2000} required={state === "failed"} />
+        </label>
+        {error && <p className="error" role="alert">{error}</p>}
+        <button className="btn btn-dark" disabled={!state}>Guardar verificación</button>
+      </fieldset>
+    </form>
   );
 }

@@ -9,9 +9,10 @@ import { Brand } from "./brand";
 import { AtsDocument, AtsExcerpt } from "./ats-document";
 import { Home, RevisionBadge } from "./home";
 import { Thread } from "./components/assistant-ui/thread";
+import { OperationChecklist, OperationComments } from "./operation";
 import { ProposalCard, SourceLinks, type OpenSource } from "./proposal-card";
 import { remarkTables } from "./remark-tables";
-import { StateTag, VerificationResult, VerificationStub } from "./verification";
+import { StateTag, VerificationResult } from "./verification";
 import "./style.css";
 
 const NoPart = () => null;
@@ -35,6 +36,16 @@ function MessageExtras({ code, work, role, onSave, onNavigate, onOpenSource }: {
   const target = useAuiState((s) => s.message.metadata?.custom?.atsTarget) as string | undefined;
   const sources = useAuiState((s) => s.message.metadata?.custom?.sources) as Source[] | undefined;
   const excerpt = useAuiState((s) => s.message.metadata?.custom?.atsExcerpt) as { title: string; markdown: string } | undefined;
+  const started = useAuiState((s) => s.message.metadata?.custom?.operationStarted);
+  const closing = useAuiState((s) => s.message.metadata?.custom?.operationClosing);
+  const operation = work?.operation;
+  if (operation && operation.id === started) {
+    return <OperationChecklist operation={operation} code={code} canVerify={role === "campo"}
+      onSave={onSave} onNavigate={onNavigate} />;
+  }
+  if (role === "campo" && operation?.phase === "comments" && operation.id === closing) {
+    return <OperationComments operation={operation} code={code} onSave={onSave} />;
+  }
   if (proposal) {
     return <>
       <ListenButton />
@@ -139,41 +150,46 @@ function Workspace({ code, user, onSessionEnded }: { code: string; user: User; o
   }
 
   const messages = useMemo(() => (work?.chat ?? []).flatMap((turn) => {
-    const history: ThreadMessageLike[] = [{
+    const history: ThreadMessageLike[] = turn.message ? [{
       id: `user-${turn.id}`, role: "user", content: turn.message,
       metadata: { custom: { author: `${turn.author} · ${roleLabels[turn.role]}`, own: turn.author === user.username } },
-    }];
+    }] : [];
     if (turn.reply) {
-      const { text, error, proposal, ats_target, ats_excerpt, sources } = turn.reply;
+      const { text, error, proposal, ats_target, ats_excerpt, sources, operation_started, operation_closing } = turn.reply;
       history.push({
         id: `assistant-${turn.id}`, role: "assistant", content: text ?? error ?? "",
-        metadata: { custom: { author: error ? "Sistema" : undefined, proposal, atsTarget: ats_target, atsExcerpt: ats_excerpt, sources } },
+        metadata: { custom: { author: error ? "Sistema" : undefined, proposal, atsTarget: ats_target, atsExcerpt: ats_excerpt, sources,
+          operationStarted: operation_started, operationClosing: operation_closing } },
       });
     }
     return history;
   }), [work?.chat, user.username]);
 
   const busy = waiting || !!work?.chat.some((turn) => turn.reply === null);
+  async function sendChat(message: string, action?: "start_operation") {
+    setChatError("");
+    setWaiting(true);
+    try {
+      const result = await post("/api/chat", { work: code, message, action });
+      if (result.ats_target) {
+        setDocument(undefined);
+        setTarget({ id: result.ats_target });
+      }
+    } catch (error) {
+      setChatError(error instanceof Error ? error.message : "El agente no respondió.");
+    } finally {
+      await loadWork();
+      setWaiting(false);
+    }
+  }
+
   const runtime = useExternalStoreRuntime({
     messages,
     convertMessage: (message: ThreadMessageLike) => message,
     isSendDisabled: busy || !work,
     async onNew(draft) {
       const message = draft.content.map((part) => part.type === "text" ? part.text : "").join("");
-      setChatError("");
-      setWaiting(true);
-      try {
-        const result = await post("/api/chat", { work: code, message });
-        if (result.ats_target) {
-          setDocument(undefined);
-          setTarget({ id: result.ats_target });
-        }
-      } catch (error) {
-        setChatError(error instanceof Error ? error.message : "El agente no respondió.");
-      } finally {
-        await loadWork();
-        setWaiting(false);
-      }
+      await sendChat(message);
     },
   });
 
@@ -186,7 +202,8 @@ function Workspace({ code, user, onSessionEnded }: { code: string; user: User; o
 
   // Lo que se agrega a cada paso del ATS: estado, nota vigente, cambio propuesto o resultado.
   const steps = Object.fromEntries(Object.keys(reference?.targets ?? {}).map((id) => {
-    const check = work?.verifications.find((item) => item.step_id === id);
+    const check = work?.operation?.checks.find((item) => item.step_id === id)
+      ?? work?.verifications.find((item) => item.step_id === id);
     const note = work?.version?.steps.find((item) => item.id === id)?.description;
     const change = proposal?.changes.find((item) => item.step === id);
     return [id, {
@@ -207,15 +224,9 @@ function Workspace({ code, user, onSessionEnded }: { code: string; user: User; o
 
   const chatProposals = work?.chat.flatMap((turn) => turn.reply?.proposal ? [turn.reply.proposal] : []) ?? [];
   const earlier = work?.pending_proposals.filter((item) => !chatProposals.some(({ id }) => id === item.id)) ?? [];
-  const unchecked = work?.verifications.filter((item) => item.state === "pending" && !chatProposals.some(
-    (ticket) => ticket.result_version === work.version?.number && ticket.changes.some(({ step }) => step === item.step_id),
-  )) ?? [];
-  const leading = (earlier.length > 0 || unchecked.length > 0) && <div className="leading">
+  const leading = earlier.length > 0 && <div className="leading">
     {earlier.map((item) => <ProposalCard key={item.id} proposal={item} workCode={code}
       work={work} role={user.role} onSave={saved} onShowAts={navigate} />)}
-    {unchecked.map((item) => <VerificationStub key={item.id} item={item} workCode={code}
-      canVerify={user.role === "campo"} onSave={loadWork}
-      title={unchecked.length === 1 && item.site ? `Falta verificar ${item.site}` : reference?.targets[item.step_id] ?? "Falta verificar"} />)}
   </div>;
 
   return (
@@ -248,9 +259,12 @@ function Workspace({ code, user, onSessionEnded }: { code: string; user: User; o
             permissions={null} attachments={null} addAttachment={null}
             assistantName="Agente IA"
             welcomeTitle="Conversación del ATS"
-            welcomeText={user.role === "campo" ? "Reportá cambios o consultá el ATS." : "Consultá el ATS y decidí sobre los cambios reportados."}
+            welcomeText={user.role === "campo" ? "Avisá el inicio de la operación, reportá cambios o consultá el ATS." : "Consultá el ATS y decidí sobre los cambios reportados."}
             inputPlaceholder={user.role === "campo" ? "Contá qué cambió o preguntá…" : "Escribí un mensaje…"}
             leading={leading}
+            contextControls={user.role === "campo" && work?.version && (!work.operation || work.operation.phase === "closed") &&
+              <button type="button" className="btn start-operation" disabled={busy}
+                onClick={() => sendChat("Iniciamos la operación.", "start_operation")}>Avisar inicio</button>}
             notices={chatError && <p className="error" role="alert">{chatError}</p>}
             messageExtras={() => <MessageExtras code={code} work={work} role={user.role} onSave={saved}
               onNavigate={navigate} onOpenSource={setDocument} />}

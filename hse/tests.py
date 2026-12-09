@@ -14,7 +14,7 @@ from django.test import AsyncClient, Client, SimpleTestCase, TestCase
 from .accounts import seed_accounts
 from .agent import AgentChat
 from .demo import FRAGMENTS, seed
-from .models import AtsReference, AtsRole, AtsVersion, ChangeProposal, Observation, SourceFragment, Verification, Work
+from .models import AtsReference, AtsRole, AtsVersion, ChangeProposal, Observation, Operation, SourceFragment, Verification, Work
 from .urls import weather
 from .weather import RAIN_SOURCE
 
@@ -189,13 +189,14 @@ class DemoApiTests(TestCase):
         self.assertEqual(field_decision.status_code, 403)
         self.assertEqual((await self.send("decisions", proposal_id=proposal["id"], decision="accepted")).status_code, 200)
         work = (await self.responsible_client.get(path)).json()
+        self.assertIsNone(work["operation"])
         check_id = work["verifications"][0]["id"]
         verification_path = f"verifications/{check_id}"
         result = {"state": "verified", "evidence": "Revisado.", "checked_by": "Nombre ajeno"}
         self.assertEqual((await self.responsible_client.post(
             f"{path}/{verification_path}", result, content_type="application/json",
         )).status_code, 403)
-        self.assertEqual((await self.send(verification_path, **result)).status_code, 200)
+        self.assertEqual((await self.send(verification_path, **result)).status_code, 409)
         left = (await self.async_client.get(path)).json()
         right = (await self.responsible_client.get(path)).json()
         self.assertEqual(left, right)
@@ -204,8 +205,56 @@ class DemoApiTests(TestCase):
         self.assertEqual(left["chat"][1]["reply"]["text"], "El ATS está en revisión 1.")
         decision = left["chat"][0]["reply"]["proposal"]
         self.assertEqual((decision["result_version"], decision["decided_by"]), (2, "responsable"))
-        self.assertEqual(left["verifications"][0]["checked_by"], "campo")
         self.assertEqual((await Observation.objects.aget()).origin, "campo")
+
+    async def test_operation_requires_sequential_checks_and_closes_in_the_chat(self):
+        await self.prepare_change()
+        path = "/api/work/W-01"
+        start = {"work": "W-01", "message": "Arrancamos ahora con la descarga."}
+        response = await self.responsible_client.post(
+            "/api/chat", {**start, "action": "start_operation"}, content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 403)
+        with patch("hse.urls.chat", SimpleNamespace(ask=AsyncMock(return_value="<operacion>iniciar</operacion>"))):
+            response = await self.async_client.post("/api/chat", start, content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        operation_id = response.json()["operation_started"]
+        work = (await self.responsible_client.get(path)).json()
+        operation = work["operation"]
+        self.assertEqual(operation["id"], operation_id)
+        first, last = operation["checks"]
+        self.assertEqual([first["step_id"], last["step_id"]], ["paso-4", "paso-9"])
+        self.assertEqual((first["state"], last["state"]), ("pending", "pending"))
+
+        await self.async_client.post("/api/chat", {**start, "action": "start_operation"}, content_type="application/json")
+        self.assertEqual(await Operation.objects.acount(), 1)
+        comments = f"operations/{operation_id}/comments"
+        self.assertEqual((await self.send(comments, comments="Anticipado")).status_code, 409)
+        self.assertEqual((await self.send(f"verifications/{last['id']}", state="verified")).status_code, 409)
+        result = {"state": "verified", "evidence": "Revisado.", "checked_by": "Nombre ajeno"}
+        self.assertEqual((await self.responsible_client.post(
+            f"{path}/verifications/{first['id']}", result, content_type="application/json",
+        )).status_code, 403)
+        self.assertEqual((await self.send(f"verifications/{first['id']}", **result)).status_code, 200)
+        for _ in range(2):
+            self.assertEqual((await self.send(f"verifications/{last['id']}", state="verified")).status_code, 200)
+
+        work = (await self.responsible_client.get(path)).json()
+        self.assertEqual(work["operation"]["phase"], "comments")
+        self.assertEqual(work["operation"]["checks"][0]["checked_by"], "campo")
+        requests = [turn for turn in work["chat"] if turn["reply"].get("operation_closing") == operation_id]
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["message"], "")
+        self.assertIn("observaciones o comentarios", requests[0]["reply"]["text"])
+        self.assertEqual((await self.responsible_client.post(
+            f"{path}/{comments}", {"comments": "Ajeno"}, content_type="application/json",
+        )).status_code, 403)
+        for _ in range(2):
+            self.assertEqual((await self.send(comments, comments="Se registró polvo en el acceso.")).status_code, 200)
+        saved = (await self.async_client.get(path)).json()
+        self.assertEqual(saved["operation"]["phase"], "closed")
+        self.assertEqual(saved["chat"][-1]["message"], "Se registró polvo en el acceso.")
+        self.assertEqual((await Operation.objects.aget(pk=operation_id)).closed_by, "campo")
 
     async def test_changes_are_checked_against_the_ats_and_the_message(self):
         await self.prepare_change()
@@ -327,6 +376,13 @@ class DemoApiTests(TestCase):
         path, result = f"verifications/{check.pk}", {"state": "verified", "evidence": "Firme."}
         self.assertEqual((await self.send(path, **{**result, "state": "pendiente"})).status_code, 400)
         self.assertEqual((await self.send(path, **{**result, "state": "failed", "evidence": " "})).status_code, 400)
+        self.assertEqual((await self.send(path, **result)).status_code, 409)
+        await self.async_client.post("/api/chat", {
+            "message": "Iniciamos la operación.", "action": "start_operation",
+        }, content_type="application/json")
+        first, last = (await self.async_client.get("/api/work/W-01")).json()["operation"]["checks"]
+        self.assertEqual((await self.send(f"verifications/{first['id']}", **result)).status_code, 200)
+        path = f"verifications/{last['id']}"
         for _ in range(2):
             self.assertEqual((await self.send(path, **result)).status_code, 200)
         self.assertEqual((await self.send(path, **{**result, "state": "failed"})).status_code, 409)
