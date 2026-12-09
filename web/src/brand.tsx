@@ -1,6 +1,6 @@
 import logo from "./logo.svg";
 
-export function Brand() {
+export function Brand({ open }: { open: boolean }) {
   return (
     <header className="brand">
       {/* Amanecer sobre la barda. */}
@@ -13,7 +13,8 @@ export function Brand() {
         <path d="M0 74C300 68 600 74 900 69V76H0Z" fill="#1f3b61" />
       </svg>
       <img src={logo} alt="" />
-      <p><strong>ATS Aumentado</strong><span>Cambia cuando cambia el trabajo</span></p>
+      <p><strong>ATS Aumentado</strong><span>Análisis de trabajo seguro asistido por IA</span></p>
+      {open && <a className="btn" href="#">Elegir otro ATS</a>}
     </header>
   );
 }

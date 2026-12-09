@@ -6,6 +6,7 @@ import { PendingActivity } from "./activity_view";
 import { post, sourceBody, type Proposal, type Source, type Work } from "./api";
 import { Brand } from "./brand";
 import { AtsDocument, AtsExcerpt } from "./ats-document";
+import { Home, RevisionBadge } from "./home";
 import { Thread } from "./components/assistant-ui/thread";
 import { ProposalCard, SourceLinks, type OpenSource } from "./proposal-card";
 import { remarkTables } from "./remark-tables";
@@ -21,7 +22,8 @@ function TextPart() {
   />;
 }
 
-function MessageExtras({ work, onSave, onNavigate, onOpenSource }: {
+function MessageExtras({ code, work, onSave, onNavigate, onOpenSource }: {
+  code: string;
   work?: Work;
   onSave: (revision?: number) => void;
   onNavigate: (target: string) => void;
@@ -32,7 +34,7 @@ function MessageExtras({ work, onSave, onNavigate, onOpenSource }: {
   const sources = useAuiState((s) => s.message.metadata?.custom?.sources) as Source[] | undefined;
   const excerpt = useAuiState((s) => s.message.metadata?.custom?.atsExcerpt) as { title: string; markdown: string } | undefined;
   if (proposal) {
-    return <ProposalCard proposal={proposal} work={work} onSave={onSave}
+    return <ProposalCard proposal={proposal} workCode={code} work={work} onSave={onSave}
       onShowAts={() => onNavigate("paso-9")} onOpenSource={onOpenSource} />;
   }
   const title = target && work?.ats_reference?.targets[target];
@@ -64,7 +66,8 @@ function SourceDocument({ source, quote, onClose }: { source: Source; quote?: st
   );
 }
 
-function App() {
+function Workspace({ code, active }: { code: string; active: boolean }) {
+  const root = useRef<HTMLDivElement>(null);
   const [work, setWork] = useState<Work>();
   const [workError, setWorkError] = useState("");
   const [chatError, setChatError] = useState("");
@@ -77,8 +80,8 @@ function App() {
   const loaded = work !== undefined;
 
   useEffect(() => {
-    if (!loaded || !target || document_) return;
-    const element = document.getElementById(`ats-${target.id}`);
+    if (!active || !loaded || !target || document_) return;
+    const element = root.current?.querySelector(`#ats-${CSS.escape(target.id)}`) as HTMLElement | null;
     const calm = target.instant || matchMedia("(prefers-reduced-motion: reduce)").matches;
     // En pantallas angostas el ATS queda arriba del chat: solo se va hasta ahí a pedido.
     if (!target.focus && !matchMedia("(min-width: 901px)").matches) return;
@@ -89,11 +92,11 @@ function App() {
     panel.scrollTo({ top, behavior: calm ? "auto" : "smooth" });
     if (target.focus && !matchMedia("(min-width: 901px)").matches) panel.scrollIntoView({ block: "start" });
     if (target.focus) element.focus({ preventScroll: true });
-  }, [loaded, target, document_]);
+  }, [active, loaded, target, document_]);
 
   async function loadWork() {
     try {
-      const response = await fetch("/api/work/W-01");
+      const response = await fetch(`/api/work/${encodeURIComponent(code)}`);
       if (!response.ok) throw new Error();
       const result: Work = await response.json();
       setWork(result);
@@ -129,7 +132,7 @@ function App() {
       setChatError("");
       setWaiting(true);
       try {
-        const result = await post("/api/chat", { message }, abortSignal);
+        const result = await post("/api/chat", { work: code, message }, abortSignal);
         if (result.ats_target) {
           setDocument(undefined);
           setTarget({ id: result.ats_target });
@@ -156,6 +159,7 @@ function App() {
 
   const openSource: OpenSource = (source, quote) => setDocument({ source, quote });
   const reference = work?.ats_reference;
+  const consultOnly = !!work && !work.version?.steps.some((step) => step.id === "destino");
   const proposal = work?.pending_proposals[0];
   const check = work?.verifications.find((item) => item.step_id === "destino");
   const simulated = work?.observations.filter((item) => item.kind === "simulated").map((item) => item.description).join(" ");
@@ -186,27 +190,23 @@ function App() {
   const earlier = proposal && !chatProposals.includes(proposal.id) ? proposal : undefined;
   useEffect(() => { if (earlier) setLeadingProposal(earlier); }, [earlier?.id]);
   const leading = work && (leadingProposal
-    ? <ProposalCard key={leadingProposal.id} proposal={leadingProposal} work={work} onSave={saved}
+    ? <ProposalCard key={leadingProposal.id} proposal={leadingProposal} workCode={code} work={work} onSave={saved}
         onShowAts={() => navigate("paso-9")} onOpenSource={openSource} />
     : changed && work.version?.number !== ticketRevision && check?.state === "pending"
       && <VerificationStub key={check.id} item={check} workCode={work.code} onSave={loadWork} />);
 
   return (
-    <main className="layout">
-      <Brand />
+    <div className="layout" ref={root} hidden={!active}>
       <div className="work">
         <header className="work-header">
           <div>
             <h1>{work?.task ?? "Revisión de ATS"}</h1>
             {work && <p>
-              <span key={work.version?.number} className={`revision${changed ? " changed" : ""}`}>
-                <svg aria-hidden="true" viewBox="0 0 16 20"><path d="M10 1H3a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6ZM10 1v5h5M5 11h6M5 15h4" /></svg>
-                ATS revisión {work.version?.number}
-              </span>
+              <RevisionBadge number={work.version?.number} />
               {simulated}
             </p>}
           </div>
-          {work && <p className="destination-status" role="status">Descarga <strong>{work.site}</strong> {tag}</p>}
+          {work?.site && <p className="destination-status" role="status">Descarga <strong>{work.site}</strong> {tag}</p>}
         </header>
         {document_ && <SourceDocument {...document_} onClose={() => setDocument(undefined)} />}
         <section className={`panel ats${proposal ? " has-proposal" : ""}${changed ? " has-change" : ""}`} aria-label="ATS completo" tabIndex={0} hidden={!!document_}>
@@ -234,17 +234,39 @@ function App() {
         <AssistantRuntimeProvider runtime={runtime}>
           <Thread Text={TextPart} Reasoning={NoPart} ToolFallback={NoPart} ToolGroup={NoPart}
             permissions={null} attachments={null} addAttachment={null}
-            welcomeTitle="¿Qué cambió en el trabajo?"
-            welcomeText="Contalo como se lo dirías a un compañero."
-            inputPlaceholder="Contá qué cambió…"
+            welcomeTitle={consultOnly ? "¿Qué querés saber de este trabajo?" : "¿Qué cambió en el trabajo?"}
+            welcomeText={consultOnly ? "Preguntá como se lo dirías a un compañero." : "Contalo como se lo dirías a un compañero."}
+            inputPlaceholder={consultOnly ? "Escribí tu pregunta…" : "Contá qué cambió o preguntá…"}
             leading={leading && <div className="leading">{leading}</div>}
             notices={chatError && <p className="error" role="alert">{chatError}</p>}
-            messageExtras={() => <MessageExtras work={work} onSave={saved}
+            messageExtras={() => <MessageExtras code={code} work={work} onSave={saved}
               onNavigate={navigate} onOpenSource={openSource} />}
             composerNotice={waiting && <PendingActivity label="Consultando el ATS y las fuentes…" />}
           />
         </AssistantRuntimeProvider>
       </section>
+    </div>
+  );
+}
+
+// El trabajo elegido va en la dirección (#W-01), así funcionan «atrás» y recargar.
+const selectedWork = () => location.hash.slice(1).match(/^[\w-]+$/)?.[0];
+
+function App() {
+  const [code, setCode] = useState(selectedWork);
+  const [opened, setOpened] = useState<string[]>([]);
+  useEffect(() => {
+    const update = () => setCode(selectedWork());
+    addEventListener("hashchange", update);
+    return () => removeEventListener("hashchange", update);
+  }, []);
+  // Los trabajos abiertos siguen montados para conservar su conversación.
+  if (code && !opened.includes(code)) setOpened([...opened, code]);
+  return (
+    <main className="app">
+      <Brand open={!!code} />
+      {!code && <Home />}
+      {opened.map((item) => <Workspace key={item} code={item} active={item === code} />)}
     </main>
   );
 }

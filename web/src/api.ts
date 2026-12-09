@@ -39,6 +39,15 @@ export type Work = {
   ats_reference: AtsReference | null;
 };
 
+export type WorkSummary = {
+  code: string;
+  task: string;
+  scope: string;
+  site: string;
+  revision: number | null;
+  state: Verification["state"] | null;
+};
+
 export async function post(url: string, body: unknown, signal?: AbortSignal) {
   const csrf = document.cookie.match(/(?:^|; )csrftoken=([^;]+)/)?.[1] ?? "";
   const response = await fetch(url, {

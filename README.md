@@ -28,7 +28,7 @@ Abrí la app y ejecutá las consultas en el mismo chat. La respuesta se muestra 
 
 | Paso | Acción | Resultado esperado |
 | --- | --- | --- |
-| 1. Abrir el ATS | Mirá el panel izquierdo. | Aparecen **W-01**, **D-01**, la revisión 1 y el ATS completo de referencia si se importó desde `knowledge/ats-pileta-general.md`. El pronóstico está marcado como simulado. |
+| 1. Elegir el ATS | En el inicio, abrí **Traslado de una pileta de lodo vacía**. | Aparecen **W-01**, **D-01**, la revisión 1 y el ATS completo de referencia si se importó desde `knowledge/ats-pileta-general.md`. El pronóstico está marcado como simulado. |
 | 2. Consultar la KB | «¿Qué datos nos faltan para preparar el traslado de la pileta? Consultá la KB y citá la fuente». | Menciona datos faltantes como la tara, el equipo y los responsables. Tocá **Fuente** y comprobá en el panel izquierdo que el documento respalde la respuesta. |
 | 3. Cambiar el destino | «Llovió anoche y nos movieron la descarga a D-02. Todavía no revisamos el terreno ni los apoyos. ¿Qué queda pendiente?». | Aparece en el chat una propuesta con el antes, el después y una cita textual del paso 9. El ATS se desplaza a **Preparar destino** y resalta la misma frase. Sin el ATS completo, la tarjeta cita la fuente de demostración. |
 | 4. Cambiar un detalle administrativo | «También cambió la oficina donde entregamos la planilla. La descarga sigue en D-02. ¿Eso cambia qué debemos revisar?». | Mantiene el pendiente de D-02 y trata el cambio de oficina como administrativo. |

@@ -18,6 +18,7 @@ class AgentChat(Client):
         self.lens = HttpMcpServer(name="hse-kb", url=lens_url, headers=[], type="http")
         self.connection = None
         self.session_id = None
+        self.sessions = {}
         self.lock = asyncio.Lock()
         self.chunks = []
         self.last_message_id = None
@@ -59,12 +60,16 @@ class AgentChat(Client):
         )
         self.session_id = response.session_id
 
-    async def ask(self, prompt):
+    async def ask(self, prompt, conversation=None):
         if self.lock.locked():
             raise ChatBusy
         async with self.lock:
-            if self.session_id is None:
+            # Una sesión por trabajo. La primera usa la que se abrió al conectar.
+            if conversation in self.sessions:
+                self.session_id = self.sessions[conversation]
+            elif self.sessions or self.session_id is None:
                 await self.new_session()
+            self.sessions[conversation] = self.session_id
             self.chunks = []
             self.last_message_id = None
             self.message_boundary = False
@@ -75,6 +80,7 @@ class AgentChat(Client):
                 )
             except (TimeoutError, asyncio.CancelledError):
                 session_id, self.session_id = self.session_id, None
+                del self.sessions[conversation]
                 try:
                     await asyncio.wait_for(self.connection.cancel(session_id=session_id), timeout=2)
                 except Exception:

@@ -4,8 +4,9 @@ import { VerificationStub } from "./verification";
 
 export type OpenSource = (source: Source, quote?: string) => void;
 
-export function ProposalCard({ proposal, work, onSave, onShowAts, onOpenSource }: {
+export function ProposalCard({ proposal, workCode, work, onSave, onShowAts, onOpenSource }: {
   proposal: Proposal;
+  workCode: string;
   work?: Work;
   onSave: (revision?: number) => void;
   onShowAts: () => void;
@@ -20,7 +21,7 @@ export function ProposalCard({ proposal, work, onSave, onShowAts, onOpenSource }
     setSaving(true);
     setError("");
     try {
-      const result = await post("/api/work/W-01/decisions", { proposal_id: proposal.id, decision, after: edit });
+      const result = await post(`/api/work/${workCode}/decisions`, { proposal_id: proposal.id, decision, after: edit });
       setOutcome(decision === "rejected" ? "rejected" : result.version);
       onSave(decision === "rejected" ? undefined : result.version);
     } catch (error) {

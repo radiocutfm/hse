@@ -11,6 +11,7 @@ from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.urls import path
 from django.utils import timezone
+from django.utils.text import slugify
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
@@ -75,7 +76,15 @@ def ats_steps(version):
 
 
 def ats_sections(version):
-    return ats_targets | {target: step[0] for target, step in ats_steps(version).items()}
+    """Secciones y pasos a los que puede apuntar una respuesta."""
+    if not version or not version.reference_id:
+        return ats_targets
+    markdown = version.reference.markdown
+    title = re.search(r"\A---\n.*?^title: (.*?)$", markdown, re.MULTILINE | re.DOTALL)
+    headings = [heading.strip() for heading in re.findall(r"^# (.+)$", markdown, re.MULTILINE)]
+    return {
+        slugify(heading): heading for heading in headings if not title or heading != title[1].strip()
+    } | {target: step[0] for target, step in ats_steps(version).items()}
 
 
 def ats_quote(version):
@@ -115,13 +124,14 @@ def ats_excerpt(version, target):
     """Texto literal de una sección o un paso del ATS guardado."""
     if step := ats_steps(version).get(target):
         return {"title": step[0], "markdown": "\n\n".join(filter(None, step[1:]))}
-    if target not in ats_targets or not version or not version.reference_id:
+    title = ats_sections(version).get(target)
+    if not title or not version or not version.reference_id:
         return None
     section = re.search(
-        rf"^# {re.escape(ats_targets[target])}[ \t]*\n(.*?)(?=^# |\Z)",
+        rf"^# {re.escape(title)}[ \t]*\n(.*?)(?=^# |\Z)",
         version.reference.markdown, re.MULTILINE | re.DOTALL,
     )
-    return {"title": ats_targets[target], "markdown": section[1].strip()} if section and section[1].strip() else None
+    return {"title": title, "markdown": section[1].strip()} if section and section[1].strip() else None
 
 
 def proposal_detail(proposal, version, step, site):
@@ -155,6 +165,22 @@ def selected_revision(request, code):
     if not re.fullmatch(r"[1-9][0-9]{0,8}", number):
         raise Http404
     return get_object_or_404(versions, number=int(number))
+
+
+@never_cache
+@require_GET
+def work_list(request):
+    works = []
+    for work in Work.objects.order_by("code"):
+        version = work.versions.order_by("-number").first()
+        check = version and version.verifications.filter(step_id="destino").first()
+        works.append({
+            "code": work.code, "task": work.task, "scope": work.scope,
+            "site": check.site if check else work.site,
+            "revision": version.number if version else None,
+            "state": check.state if check else None,
+        })
+    return JsonResponse({"works": works})
 
 
 @never_cache
@@ -318,13 +344,16 @@ async def conversation(request):
         message = payload["message"]
         if not isinstance(message, str) or not (1 <= len(message.strip()) <= 4000):
             raise ValueError
-    except (KeyError, TypeError, ValueError):
+        work_code = payload.get("work", WORK_CODE)
+        if not isinstance(work_code, str):
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError):
         return JsonResponse({"error": "Ingresá un mensaje de 1 a 4000 caracteres."}, status=400)
     if chat is None:
         return JsonResponse({"error": "Iniciá el servidor con un agente ACP desde la CLI."}, status=503)
-    work = await Work.objects.filter(pk=WORK_CODE).afirst()
+    work = await Work.objects.filter(pk=work_code).afirst()
     if work is None:
-        return JsonResponse({"error": "El caso de demostración todavía no está cargado."}, status=503)
+        return JsonResponse({"error": "Ese trabajo no está cargado."}, status=503)
     version = await work.versions.select_related("reference").order_by("-number").afirst()
     steps = json.dumps(version.steps if version else [], ensure_ascii=False)
     sections = ats_sections(version)
@@ -332,11 +361,7 @@ async def conversation(request):
     current_site = step.get("site", work.site)
     references = [source async for source in work.sources.values(*source_fields, "lens_ref")]
     catalog = "\n".join(f"{ref['code']}: {ref['lens_ref']}" for ref in references)
-    prompt = (
-        "Asistís con el ATS simulado W-01. Respondé en español, con brevedad. "
-        "Consultá hse-kb con locate y read cuando necesites fundamento, y citá sus IDs como [F-DESTINO]. "
-        "Si falta información, pedí una aclaración. Las verificaciones las realiza la cuadrilla. "
-        "Mantené como pendiente lo que todavía requiera verificación. "
+    change_rules = (
         "Solo si el mensaje de este turno confirma un cambio a un destino D-XX distinto "
         "del actual, agregá al final un único bloque <propuesta> con JSON y cerralo con </propuesta>. "
         "Normalizá D02, d 02 y punto 2 a D-02. "
@@ -348,6 +373,15 @@ async def conversation(request):
         "Con una propuesta, respondé solo «Cambia un paso del ATS: Preparar destino. ¿Lo actualizo así?». "
         "Escribí after como «Queda por verificar terreno y apoyos en D-XX.» y reason como «Cambió la descarga.», "
         "salvo que la cuadrilla haya dado otro detalle que corresponda incluir. "
+    ) if step else (
+        "Este trabajo es solo de consulta: si informan un cambio, aclará en una frase que desde acá no se puede guardar, sin ofrecer registrarlo. "
+    )
+    prompt = (
+        f"Asistís con el ATS simulado {work.code}. Respondé en español, con brevedad. "
+        "Cuando uses una referencia de hse-kb, citá su ID como [F-DESTINO]. "
+        "Si falta información, pedí una aclaración. Las verificaciones las realiza la cuadrilla. "
+        "Mantené como pendiente lo que todavía requiera verificación. "
+        f"{change_rules}"
         "Para consultas y cambios administrativos omití el bloque de propuesta. "
         "Ante cualquier pregunta sobre el trabajo, empezá siempre con una frase propia, directa y breve, que la conteste "
         "(por ejemplo «No, no se puede entrar.») solo con lo que dice el ATS de abajo, "
@@ -356,11 +390,11 @@ async def conversation(request):
         "de esa parte, copiadas textuales, cada una en <cita>…</cita>. La app muestra las citas debajo: no las repitas. "
         "Al pedir una aclaración o responder sobre un cambio informado, omití la marca y las citas. "
         f"Secciones y pasos (id: título): {json.dumps(sections, ensure_ascii=False)}. "
-        f"Trabajo: {work.task}. Sitio del borrador: {current_site}. Pasos: {steps}.\n"
+        f"Trabajo: {work.task}. Sitio del borrador: {current_site or 'sin definir'}. Pasos: {steps}.\n"
         f"Referencias de este trabajo:\n{catalog}\n\nATS:\n{ats_prompt(version)}\n\nMensaje de la cuadrilla:\n{message.strip()}"
     )
     try:
-        text = await chat.ask(prompt)
+        text = await chat.ask(prompt, work.code)
     except ChatBusy:
         return JsonResponse({"error": "Ya hay una consulta en curso."}, status=409)
     except TimeoutError:
@@ -414,6 +448,7 @@ urlpatterns = [
     path("app.js", lambda request: asset("app.js")),
     path("app.css", lambda request: asset("app.css")),
     path("admin/", admin.site.urls),
+    path("api/works", work_list),
     path("api/work/<slug:code>", work_detail),
     path("api/chat", conversation),
     path("api/work/W-01/ats-reference", ats_reference),

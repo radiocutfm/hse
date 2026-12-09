@@ -37,17 +37,20 @@ class DemoApiTests(TestCase):
         AtsVersion.objects.create(work_id="W-01", number=2, recorded_by="demo")
         with TemporaryDirectory() as directory, patch("hse.demo.Lens.open") as lens:
             lens.return_value.read.return_value = " ".join(FRAGMENTS)
-            path = Path(directory) / "ats.md"
+            path, trailers = Path(directory) / "ats.md", Path(directory) / "traileres.md"
+            trailers.write_text("---\ntitle: Tráileres\n---\n# Tráileres\n\n# Clima y suelo\n\nMirar.\n")
             path.write_text("---\ntitle: ATS\n---\n" + original)
-            seed(None, reference_path=path)
+            seed(None, reference_path=path, trailers_path=trailers)
             path.write_text("# Otro documento\n")
-            seed(None, reference_path=path)
+            seed(None, reference_path=path, trailers_path=trailers)
             path.unlink()
-            seed(None, reference_path=path)
+            seed(None, reference_path=path, trailers_path=trailers)
             response = self.client.get("/api/work/W-01/ats-reference")
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["markdown"], original)
-            self.assertEqual(response.json()["targets"]["paso-9"], "9. Preparar destino")
+            self.assertEqual(response.json()["targets"]["condiciones-previas"], "Condiciones previas")
+            self.assertEqual(self.client.get("/api/work/W-02").json()["ats_reference"]["targets"], {"clima-y-suelo": "Clima y suelo"})
+            self.assertEqual([work["code"] for work in self.client.get("/api/works").json()["works"]], ["W-01", "W-02"])
             self.assertEqual(self.client.get("/api/work/W-01").json()["ats_reference"], response.json())
             self.assertEqual(self.client.get("/api/work/W-01/ats-reference?revision=1").status_code, 404)
 
@@ -256,6 +259,22 @@ class DemoApiTests(TestCase):
 
 
 class AgentChatTests(SimpleTestCase):
+    async def test_each_work_keeps_its_own_session(self):
+        chat = AgentChat(Path("."), "http://localhost/mcp")
+        asked = []
+
+        async def prompt(session_id, prompt):
+            asked.append(session_id)
+            chat.chunks.append("Listo.")
+
+        chat.connection = SimpleNamespace(
+            prompt=prompt, new_session=AsyncMock(side_effect=[SimpleNamespace(session_id=name) for name in "ab"]),
+        )
+        await chat.new_session()
+        for work in ("W-01", "W-02", "W-01", "W-02"):
+            await chat.ask("Hola", work)
+        self.assertEqual(asked, ["a", "b", "a", "b"])
+
     async def test_messages_are_separated_across_tool_calls(self):
         chat = AgentChat(Path("."), "http://localhost/mcp")
         chat.session_id = "test"
