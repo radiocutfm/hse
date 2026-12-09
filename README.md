@@ -39,7 +39,7 @@ Abrí la app y ejecutá las consultas en el mismo chat. La respuesta se muestra 
 
 - `hse/` alberga el cliente ACP, la API, los modelos, la migración inicial y el caso de demo.
 - `web/` reutiliza el hilo React de Fierro con código de presentación adaptado y tema propio.
-- `knowledge/` contiene fuentes sintéticas en Markdown. Sphinx/MyST produce `knowledge/_build/lens/index.sqlite`.
+- `knowledge/` contiene fuentes sintéticas y los dos ATS de la demo, sin datos de empresas ni personas, en Markdown. Los ATS quedan fuera del índice de Lens. Sphinx/MyST produce `knowledge/_build/lens/index.sqlite`.
 - [Plan de trabajo](docs/plan-de-trabajo.md) detalla qué se modela y el contrato para generar, aplicar y persistir propuestas de cambios.
 
 En la demo, el chat propone cambios sobre el paso **Preparar destino**. Podés aceptar, editar o rechazar la propuesta desde la tarjeta. Aceptar o guardar una edición crea una revisión y deja pendiente la comprobación en el nuevo punto. La cuadrilla registra el resultado de terreno y apoyos desde el chat. En la revisión 1, desde el paso 9 del ATS. La creación conversacional de un ATS queda para un tramo posterior. En el admin, **ATS completos** muestra las copias guardadas en modo de solo lectura.
