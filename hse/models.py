@@ -21,10 +21,23 @@ class SourceFragment(models.Model):
     works = models.ManyToManyField(Work, related_name="sources")
 
 
+class AtsReference(models.Model):
+    digest = models.CharField(max_length=64, unique=True, editable=False)
+    markdown = models.TextField(editable=False)
+
+    class Meta:
+        verbose_name = "ATS de referencia"
+        verbose_name_plural = "ATS completos"
+
+    def __str__(self):
+        return f"ATS · {self.digest[:12]}"
+
+
 class AtsVersion(models.Model):
     work = models.ForeignKey(Work, related_name="versions", on_delete=models.PROTECT)
     number = models.PositiveIntegerField()
     previous = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT)
+    reference = models.ForeignKey(AtsReference, null=True, on_delete=models.PROTECT, editable=False)
     steps = models.JSONField(default=list)
     recorded_by = models.CharField(max_length=120)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -70,6 +83,7 @@ class ChangeProposal(models.Model):
     after = models.TextField()
     reason = models.TextField()
     sources = models.ManyToManyField(SourceFragment)
+    cited_evidence = models.JSONField(null=True, editable=False, verbose_name="Evidencia citada")
     decision = models.CharField(max_length=10, choices=Decision, default=Decision.PENDING)
     decision_id = models.UUIDField(unique=True, null=True, blank=True)
     decided_by = models.CharField(max_length=120, blank=True)

@@ -3,22 +3,41 @@ import logging
 import re
 from mimetypes import guess_type
 
+from asgiref.sync import sync_to_async
 from django.contrib import admin
+from django.db import transaction
+from django.db.models import F
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.urls import path
+from django.utils import timezone
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
 from .agent import ChatBusy
 from .demo import WORK_CODE
-from .models import Work
+from .models import AtsVersion, ChangeProposal, Observation, Review, Verification, Work
 from .settings import ROOT
 
 logger = logging.getLogger(__name__)
 chat = None
 source_fields = ("code", "title", "revision", "text")
+verification_fields = ("id", "step_id", "site", "question", "state", "checked_by", "checked_at", "evidence")
 source_pattern = re.compile(r"\[(F-[A-Z0-9-]+)\]")
+mentioned_site_pattern = re.compile(r"\b(?:d[ \t]*-?[ \t]*|punto[ \t]+)([0-9]{1,2})\b", re.IGNORECASE)
+ats_target_pattern = re.compile(r"\[ATS:([a-z0-9-]+)\]")
+ats_targets = {
+    "condiciones-previas": "Condiciones previas",
+    "secuencia-de-carga": "Secuencia de carga",
+    "transporte-y-descarga": "Transporte y descarga",
+    "paso-9": "9. Preparar destino",
+    "criterios-de-detencion": "Criterios de detención",
+    "datos-tecnicos-y-recursos": "Datos técnicos y recursos",
+    "emergencias": "Emergencias",
+    "participantes-y-validacion": "Participantes y validación",
+}
+
 
 
 def asset(name):
@@ -39,25 +58,189 @@ def index(request):
     return response
 
 
+def destination_step(version):
+    return next((step for step in version.steps if step["id"] == "destino"), {}) if version else {}
+
+
+def proposal_detail(proposal, version, step, site):
+    sources = proposal.cited_evidence
+    if sources is None:
+        sources = [{field: getattr(source, field) for field in source_fields} for source in proposal.sources.all()]
+    return {
+        "id": proposal.pk, "version": version.number, "title": step["title"],
+        "site": site, "before": proposal.before, "after": proposal.after,
+        "reason": proposal.reason,
+        "sources": sources,
+    }
+
+
+def reference_detail(version):
+    if not version or not version.reference_id:
+        return None
+    markdown = re.sub(r"\A---\n.*?\n---\n", "", version.reference.markdown, count=1, flags=re.DOTALL)
+    return {"markdown": markdown, "targets": ats_targets}
+
+
+def selected_revision(request, code):
+    versions = AtsVersion.objects.filter(work_id=code).select_related("reference")
+    number = request.GET.get("revision")
+    if number is None:
+        return versions.order_by("-number").first()
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", number):
+        raise Http404
+    return get_object_or_404(versions, number=int(number))
+
+
+@never_cache
 @require_GET
 def work_detail(request, code):
     work = get_object_or_404(Work, pk=code)
-    version = work.versions.order_by("-number").first()
+    version = selected_revision(request, code)
+    checks = list(version.verifications.values(*verification_fields)) if version else []
+    step = destination_step(version)
+    pending = ChangeProposal.objects.filter(
+        review__base=version, review__observation__isnull=False,
+        step_id="destino", decision=ChangeProposal.Decision.PENDING,
+    ).select_related("review__observation").prefetch_related("sources").order_by("-pk") if step and "revision" not in request.GET else []
+    site = step.get("site") or next((check["site"] for check in checks if check["step_id"] == "destino"), None)
     return JsonResponse({
+        "ats_reference": reference_detail(version),
+        "pending_proposals": [
+            proposal_detail(proposal, version, step, proposal.review.observation.site)
+            for proposal in pending
+        ],
         "code": work.code,
         "task": work.task,
-        "site": work.site,
+        "site": site if "revision" in request.GET else site or work.site,
         "scope": work.scope,
         "context": work.context,
         "version": (
             {"number": version.number, "steps": version.steps} if version else None
         ),
-        "verifications": list(version.verifications.values(
-            "step_id", "site", "question", "state",
-        )) if version else [],
+        "verifications": checks,
         "observations": list(work.observations.values("kind", "description", "site", "observed_at")),
         "sources": list(work.sources.order_by("code").values(*source_fields)),
     })
+
+
+@sync_to_async
+@transaction.atomic
+def save_proposal(work, version, step, data, message, evidence):
+    observation = Observation.objects.create(
+        work=work, kind=Observation.Kind.REPORTED, site=data["site"],
+        description=message, origin="Chat de la cuadrilla", observed_at=timezone.now(),
+    )
+    review = Review.objects.create(base=version, observation=observation, agent="ACP")
+    proposal = ChangeProposal.objects.create(
+        review=review, step_id=step["id"], before=step["description"],
+        after=data["after"].strip(), reason=data["reason"].strip(), cited_evidence=evidence,
+    )
+    proposal.sources.set(data["source_ids"])
+    return proposal_detail(proposal, version, step, observation.site)
+
+
+@require_POST
+def decide(request, code):
+    try:
+        payload = json.loads(request.body)
+        proposal_id = payload["proposal_id"]
+        decision = payload["decision"]
+        if type(proposal_id) is not int or decision not in ("accepted", "edited", "rejected"):
+            raise ValueError
+        after = payload["after"] if decision == "edited" else None
+        if decision == "edited" and (not isinstance(after, str) or not 1 <= len(after.strip()) <= 2000):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        return JsonResponse({"error": "La decisión o el texto editado no son válidos."}, status=400)
+
+    with transaction.atomic():
+        # Acquire SQLite's writer lock before reading the current revision.
+        if not Work.objects.filter(pk=code).update(site=F("site")):
+            raise Http404
+        proposal = get_object_or_404(
+            ChangeProposal.objects.select_related("review__base", "review__observation"),
+            pk=proposal_id, review__base__work_id=code,
+        )
+        base = proposal.review.base
+        if proposal.decision != ChangeProposal.Decision.PENDING:
+            if proposal.decision == decision and (
+                after is None or any(
+                    step["id"] == proposal.step_id and step["description"] == after.strip()
+                    for step in proposal.result.steps
+                )
+            ):
+                return JsonResponse({"decision": decision, "version": proposal.result.number if proposal.result else None})
+            return JsonResponse({"error": "La propuesta ya tiene una decisión."}, status=409)
+        if AtsVersion.objects.filter(work_id=code, number__gt=base.number).exists():
+            return JsonResponse({"error": "El ATS cambió. Pedí una nueva revisión."}, status=409)
+        if decision != "rejected":
+            site = proposal.review.observation.site
+            steps = [
+                {**step, "site": site, "description": after.strip() if after is not None else proposal.after}
+                if step["id"] == proposal.step_id else step
+                for step in base.steps
+            ]
+            proposal.result = AtsVersion.objects.create(
+                work_id=code, number=base.number + 1, previous=base, reference_id=base.reference_id,
+                steps=steps, recorded_by="Supervisor de la demo",
+            )
+            for verification in base.verifications.exclude(step_id=proposal.step_id):
+                verification.pk = None
+                verification.version = proposal.result
+                verification.save()
+            Verification.objects.create(
+                version=proposal.result, step_id=proposal.step_id, site=site,
+                question="¿La cuadrilla verificó terreno y apoyos en este sitio?",
+            )
+            Work.objects.filter(pk=code).update(site=site)
+        proposal.decision = decision
+        proposal.decided_by = "Supervisor de la demo"
+        proposal.decided_at = timezone.now()
+        proposal.save(update_fields=["decision", "decided_by", "decided_at", "result"])
+    return JsonResponse({"decision": decision, "version": proposal.result.number if proposal.result else None})
+
+
+@require_POST
+def record_verification(request, code, pk):
+    try:
+        payload = json.loads(request.body)
+        state, author, note = payload["state"], payload["checked_by"], payload.get("evidence", "")
+        if state not in (Verification.State.VERIFIED, Verification.State.FAILED):
+            raise ValueError
+        if not isinstance(author, str) or not 1 <= len(author.strip()) <= 120:
+            raise ValueError
+        if not isinstance(note, str) or len(note.strip()) > 2000:
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return JsonResponse({"error": "Ingresá un resultado, quién lo registró y una nota de hasta 2000 caracteres."}, status=400)
+
+    with transaction.atomic():
+        # Serialize result entry with changes to the current revision.
+        if not Work.objects.filter(pk=code).update(site=F("site")):
+            raise Http404
+        check = get_object_or_404(
+            Verification.objects.select_related("version"), pk=pk, version__work_id=code,
+        )
+        result = (state, author.strip(), note.strip())
+        if check.state != Verification.State.PENDING:
+            if (check.state, check.checked_by, check.evidence) == result:
+                return JsonResponse({"state": check.state})
+            return JsonResponse({"error": "Esta verificación ya tiene un resultado."}, status=409)
+        if AtsVersion.objects.filter(work_id=code, number__gt=check.version.number).exists():
+            return JsonResponse({"error": "El ATS cambió. Registrá el resultado en la revisión actual."}, status=409)
+        check.state, check.checked_by, check.evidence = result
+        check.checked_at = timezone.now()
+        check.save(update_fields=["state", "checked_by", "checked_at", "evidence"])
+    return JsonResponse({"state": check.state})
+
+
+@never_cache
+@require_GET
+def ats_reference(request):
+    reference = reference_detail(selected_revision(request, WORK_CODE))
+    if reference is None:
+        raise Http404("El ATS de referencia no está disponible para esa revisión.")
+    return JsonResponse(reference)
 
 
 @require_POST
@@ -76,6 +259,8 @@ async def conversation(request):
         return JsonResponse({"error": "El caso de demostración todavía no está cargado."}, status=503)
     version = await work.versions.order_by("-number").afirst()
     steps = json.dumps(version.steps if version else [], ensure_ascii=False)
+    step = destination_step(version)
+    current_site = step.get("site", work.site)
     references = [source async for source in work.sources.values(*source_fields, "lens_ref")]
     catalog = "\n".join(f"{ref['code']}: {ref['lens_ref']}" for ref in references)
     prompt = (
@@ -83,7 +268,19 @@ async def conversation(request):
         "Consultá hse-kb con locate y read cuando necesites fundamento, y citá sus IDs como [F-DESTINO]. "
         "Si falta información, pedí una aclaración. Las verificaciones las realiza la cuadrilla. "
         "Mantené como pendiente lo que todavía requiera verificación. "
-        f"Trabajo: {work.task}. Sitio del borrador: {work.site}. Pasos: {steps}.\n"
+        "Solo si el mensaje de este turno confirma un cambio a un destino D-XX distinto "
+        "del actual, agregá al final un único bloque <propuesta> con JSON y cerralo con </propuesta>. "
+        "Normalizá D02, d 02 y punto 2 a D-02. "
+        "Si informan que cambió la descarga sin decir a qué punto, preguntá a qué punto. "
+        "Si la respuesta siguiente indica el nuevo punto, usá ese dato para la propuesta. "
+        'Campos: {"site":"D-XX","after":"texto propuesto del paso Preparar destino",'
+        '"reason":"motivo","source_ids":["F-DESTINO"]}. '
+        "Dejá pendiente la comprobación en el nuevo destino. "
+        "Para consultas y cambios administrativos omití el bloque de propuesta. "
+        "Si la respuesta corresponde a una sección del ATS, agregá una marca [ATS:id] "
+        "en el texto de la respuesta, antes del bloque de propuesta si lo hay. "
+        f"Secciones permitidas (id: título): {json.dumps(ats_targets, ensure_ascii=False)}. "
+        f"Trabajo: {work.task}. Sitio del borrador: {current_site}. Pasos: {steps}.\n"
         f"Referencias de este trabajo:\n{catalog}\n\nMensaje de la cuadrilla:\n{message.strip()}"
     )
     try:
@@ -95,11 +292,41 @@ async def conversation(request):
     except Exception:
         logger.exception("Falló el turno ACP")
         return JsonResponse({"error": "El agente ACP no pudo completar el turno."}, status=502)
+    text, marker, raw_proposal = text.partition("<propuesta>")
+    target = next((value for value in ats_target_pattern.findall(text) if value in ats_targets), None)
+    text = ats_target_pattern.sub("", text)
     cited = set(source_pattern.findall(text))
-    sources = [{field: ref[field] for field in source_fields} for ref in references if ref["code"] in cited]
-    if cited - {source["code"] for source in sources}:
+    allowed = {source["code"]: source for source in references}
+    proposal = None
+    if cited - allowed.keys():
         return JsonResponse({"error": "La respuesta citó una fuente ajena al caso. Volvé a consultar."}, status=422)
-    return JsonResponse({"text": text, "sources": sources})
+    if marker:
+        try:
+            raw, closing, trailing = raw_proposal.partition("</propuesta>")
+            if not closing or trailing.strip():
+                raise ValueError
+            data = json.loads(raw)
+            site, after, reason, source_ids = (data[key] for key in ("site", "after", "reason", "source_ids"))
+            mentioned_sites = {f"D-{int(number):02d}" for number in mentioned_site_pattern.findall(message)}
+            if (
+                not step
+                or not isinstance(site, str) or not re.fullmatch(r"D-[0-9]{2}", site)
+                or site == current_site or site not in mentioned_sites
+                or not all(isinstance(value, str) and 1 <= len(value.strip()) <= 2000 for value in (after, reason))
+                or not isinstance(source_ids, list) or not all(isinstance(code, str) and code in allowed for code in source_ids)
+                or "F-DESTINO" not in source_ids
+            ):
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            return JsonResponse({"error": "El agente devolvió una propuesta inválida. Volvé a consultar."}, status=422)
+        evidence = [{field: allowed[code][field] for field in source_fields} for code in dict.fromkeys(source_ids)]
+        proposal = await save_proposal(work, version, step, data, message.strip(), evidence)
+        cited.update(source_ids)
+    sources = [{field: ref[field] for field in source_fields} for ref in references if ref["code"] in cited]
+    return JsonResponse({
+        "text": text.strip(), "sources": sources, "proposal": proposal,
+        "ats_target": "paso-9" if proposal else target,
+    })
 
 
 urlpatterns = [
@@ -109,4 +336,7 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/work/<slug:code>", work_detail),
     path("api/chat", conversation),
+    path("api/work/W-01/ats-reference", ats_reference),
+    path("api/work/<slug:code>/decisions", decide),
+    path("api/work/<slug:code>/verifications/<int:pk>", record_verification),
 ]

@@ -66,3 +66,9 @@ La entrega inicial del boilerplate cubre conexión ACP y Lens, lectura del caso,
 | 12:00–13:00 | Subir y comprobar entrega. |
 
 El guion abre con el borrador y una fuente. En el primer minuto, D-01 cambia a D-02 y se destaca el único paso afectado. El supervisor abre la evidencia y guarda la decisión. El cierre muestra la nueva versión y la verificación pendiente de D-02.
+
+## Pendiente después de la demo
+
+- Conservar en SQLite qué fuentes puede consultar cada trabajo y consultar el texto vigente directamente en Lens, para evitar actualizar la copia general de los fragmentos al arrancar.
+
+Las propuestas nuevas ya guardan una copia fija de sus fragmentos citados, con el identificador, el título, la revisión y el texto. Las propuestas creadas antes de este cambio siguen mostrando la fuente vinculada porque no guardaron su texto original.
