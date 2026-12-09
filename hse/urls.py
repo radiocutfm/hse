@@ -53,13 +53,25 @@ def index(request):
     response = asset("index.html")
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
-        "img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
+        "img-src 'self' data:; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
     )
     return response
 
 
 def destination_step(version):
     return next((step for step in version.steps if step["id"] == "destino"), {}) if version else {}
+
+
+def ats_quote(version):
+    """Cita textual del paso 9: sus controles hasta la frase que menciona el terreno."""
+    row = version.reference_id and re.search(
+        r"^\|\s*9\\?\.\s*Preparar destino\s*\|[^|\n]*\|([^|\n]*)\|", version.reference.markdown, re.MULTILINE,
+    )
+    if not row or re.search(r"[*_`\\\[\]]", row[1]):
+        return None
+    sentences = re.split(r"(?<=\.)\s+", row[1].strip())
+    last = next((index for index, sentence in enumerate(sentences) if "terreno" in sentence.casefold()), None)
+    return None if last is None else " ".join(sentences[:last + 1])
 
 
 def proposal_detail(proposal, version, step, site):
@@ -70,6 +82,10 @@ def proposal_detail(proposal, version, step, site):
         "id": proposal.pk, "version": version.number, "title": step["title"],
         "site": site, "before": proposal.before, "after": proposal.after,
         "reason": proposal.reason,
+        "previous_site": step.get("site") or version.verifications.filter(
+            step_id=step["id"],
+        ).values_list("site", flat=True).first(),
+        "ats_quote": ats_quote(version),
         "sources": sources,
     }
 
@@ -211,6 +227,8 @@ def record_verification(request, code, pk):
             raise ValueError
         if not isinstance(note, str) or len(note.strip()) > 2000:
             raise ValueError
+        if state == Verification.State.FAILED and not note.strip():
+            return JsonResponse({"error": "Contá qué encontraron para registrar un desvío."}, status=400)
     except (AttributeError, KeyError, TypeError, ValueError):
         return JsonResponse({"error": "Ingresá un resultado, quién lo registró y una nota de hasta 2000 caracteres."}, status=400)
 
@@ -276,6 +294,9 @@ async def conversation(request):
         'Campos: {"site":"D-XX","after":"texto propuesto del paso Preparar destino",'
         '"reason":"motivo","source_ids":["F-DESTINO"]}. '
         "Dejá pendiente la comprobación en el nuevo destino. "
+        "Con una propuesta, respondé en una frase y preguntá si la aplicás: la tarjeta ya muestra el cambio. "
+        "El cambio se guarda recién cuando el supervisor lo acepta. "
+        "Escribí reason como una frase corta y after en una sola oración. "
         "Para consultas y cambios administrativos omití el bloque de propuesta. "
         "Si la respuesta corresponde a una sección del ATS, agregá una marca [ATS:id] "
         "en el texto de la respuesta, antes del bloque de propuesta si lo hay. "
@@ -323,6 +344,8 @@ async def conversation(request):
         proposal = await save_proposal(work, version, step, data, message.strip(), evidence)
         cited.update(source_ids)
     sources = [{field: ref[field] for field in source_fields} for ref in references if ref["code"] in cited]
+    # La interfaz muestra las fuentes por su nombre.
+    text = re.sub(r"[ \t]*" + source_pattern.pattern, "", text)
     return JsonResponse({
         "text": text.strip(), "sources": sources, "proposal": proposal,
         "ats_target": "paso-9" if proposal else target,

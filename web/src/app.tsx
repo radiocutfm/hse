@@ -1,26 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AssistantRuntimeProvider, useAuiState, useLocalRuntime, type ChatModelAdapter } from "@assistant-ui/react";
 import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
-import { AtsDocument, type AtsReference } from "./ats-document";
 import { PendingActivity } from "./activity_view";
+import { post, sourceBody, type Proposal, type Source, type Work } from "./api";
+import { AtsDocument } from "./ats-document";
 import { Thread } from "./components/assistant-ui/thread";
+import { ProposalCard, SourceLinks, type OpenSource } from "./proposal-card";
 import { remarkTables } from "./remark-tables";
+import { StateTag, VerificationResult, VerificationStub } from "./verification";
 import "./style.css";
-
-type Source = { code: string; title: string; revision: string; text: string };
-type Work = {
-  code: string;
-  task: string;
-  site: string;
-  scope: string;
-  version: { number: number; steps: { id: string; title: string; description: string }[] } | null;
-  observations: { kind: string; description: string }[];
-  verifications: Verification[];
-  sources: Source[];
-  pending_proposals: Proposal[];
-  ats_reference: AtsReference | null;
-};
 
 const NoPart = () => null;
 function TextPart() {
@@ -31,192 +20,43 @@ function TextPart() {
   />;
 }
 
-function Evidence({ sources }: { sources: Source[] }) {
-  return sources.map((source) => (
-    <details key={source.code} className="evidence">
-      <summary>{source.title} <small>{source.code} · {source.revision}</small></summary>
-      <p>{source.text}</p>
-    </details>
-  ));
-}
-
-
-type Proposal = {
-  id: number;
-  version: number;
-  title: string;
-  site: string;
-  before: string;
-  after: string;
-  reason: string;
-  sources: Source[];
-};
-
-function csrfToken() {
-  return document.cookie.match(/(?:^|; )csrftoken=([^;]+)/)?.[1] ?? "";
-}
-
-function MessageExtras({ onSave, onNavigate, targets, work }: {
+function MessageExtras({ work, onSave, onNavigate, onOpenSource }: {
   work?: Work;
-  onSave: () => void;
+  onSave: (revision?: number) => void;
   onNavigate: (target: string) => void;
-  targets?: AtsReference["targets"];
+  onOpenSource: OpenSource;
 }) {
   const proposal = useAuiState((s) => s.message.metadata?.custom?.proposal) as Proposal | undefined;
   const target = useAuiState((s) => s.message.metadata?.custom?.atsTarget) as string | undefined;
-  return (
-    <>
-      {target && targets?.[target] && (
-        <button className="btn btn-outline-primary ats-jump" type="button" onClick={() => onNavigate(target)}>
-          Ver en el ATS · {targets[target]}
-        </button>
-      )}
-      {proposal && <ProposalCard proposal={proposal} onSave={onSave} work={work} />}
-    </>
-  );
-}
-
-function ProposalCard({ proposal, onSave, work }: { proposal: Proposal; onSave: () => void; work?: Work }) {
-  const [edit, setEdit] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [outcome, setOutcome] = useState<number | "rejected" | null>(null);
-  const [error, setError] = useState("");
-
-  const verification = work && work.version?.number === outcome
-    ? work.verifications.find((item) => item.step_id === "destino" && item.site === proposal.site)
-    : undefined;
-
-  async function decide(decision: "accepted" | "edited" | "rejected") {
-    setSaving(true);
-    setError("");
-    try {
-      const response = await fetch("/api/work/W-01/decisions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken() },
-        body: JSON.stringify({ proposal_id: proposal.id, decision, after: edit }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error);
-      setOutcome(decision === "rejected" ? "rejected" : result.version);
-      onSave();
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "No se pudo guardar la decisión.");
-    } finally {
-      setSaving(false);
-    }
+  const sources = useAuiState((s) => s.message.metadata?.custom?.sources) as Source[] | undefined;
+  if (proposal) {
+    return <ProposalCard proposal={proposal} work={work} onSave={onSave}
+      onShowAts={() => onNavigate("paso-9")} onOpenSource={onOpenSource} />;
   }
-
+  const title = target && work?.ats_reference?.targets[target];
+  if (!title && !sources?.length) return null;
   return (
-    <section className="proposal" aria-label="Propuesta de cambio del ATS">
-      <h3>{proposal.title} · ATS rev. {proposal.version}</h3>
-      <p><strong>Antes</strong> {proposal.before}</p>
-      <p><strong>Propuesta para {proposal.site}</strong> {proposal.after}</p>
-      <p>{proposal.reason}</p>
-      <Evidence sources={proposal.sources} />
-      {outcome !== null ? <>
-        <p role="status">{outcome === "rejected" ? "Propuesta rechazada." : `ATS rev. ${outcome} guardado.`}</p>
-        {work && verification && <VerificationStatus item={verification} workCode={work.code} onSave={onSave} />}
-      </> : <>
-        {edit !== null && (
-          <label className="proposal-edit">
-            Texto revisado
-            <textarea value={edit} onChange={(event) => setEdit(event.target.value)} maxLength={2000} disabled={saving} />
-          </label>
-        )}
-        <div className="proposal-actions">
-          {edit === null ? <>
-            <button type="button" className="btn btn-primary" disabled={saving} onClick={() => decide("accepted")}>Aceptar</button>
-            <button type="button" className="btn btn-outline-primary" disabled={saving} onClick={() => setEdit(proposal.after)}>Editar</button>
-            <button type="button" className="btn btn-outline-primary" disabled={saving} onClick={() => decide("rejected")}>Rechazar</button>
-          </> : <>
-            <button type="button" className="btn btn-primary" disabled={saving || !edit.trim()} onClick={() => decide("edited")}>Guardar edición</button>
-            <button type="button" className="btn btn-outline-primary" disabled={saving} onClick={() => setEdit(null)}>Cancelar</button>
-          </>}
-        </div>
-      </>}
-      {error && <p className="error" role="alert">{error}</p>}
-    </section>
+    <div className="message-links">
+      {sources && <SourceLinks sources={sources} onOpen={onOpenSource} />}
+      {title && <button className="btn" type="button" onClick={() => onNavigate(target)}>Ver en el ATS: {title}</button>}
+    </div>
   );
 }
 
-type Verification = {
-  id: number;
-  step_id: string;
-  site: string;
-  question: string;
-  state: "pending" | "verified" | "failed";
-  checked_by: string;
-  checked_at: string | null;
-  evidence: string;
-};
-
-const verificationLabels = { pending: "Pendiente", verified: "Sin desvíos", failed: "Con desvío" };
-
-function VerificationStatus({ item, workCode, onSave }: {
-  item: Verification;
-  workCode: string;
-  onSave: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-
+function SourceDocument({ source, quote, onClose }: { source: Source; quote?: string; onClose: () => void }) {
+  const close = useRef<HTMLButtonElement>(null);
+  useEffect(() => close.current?.focus(), [source]);
+  const text = sourceBody(source);
+  const start = quote ? text.indexOf(quote) : -1;
   return (
-    <section className="verification" aria-label={`Resultado · ${item.site}`}>
-      <p><b>Qué revisar</b> {item.step_id === "destino" ? "Terreno y apoyos" : item.question}</p>
-      <p><b>Lugar</b> {item.site}</p>
-      <p><b>Resultado</b> {verificationLabels[item.state]}</p>
-      {item.checked_at && (
-        <p>{item.checked_by} · {new Date(item.checked_at).toLocaleString("es-AR")}</p>
-      )}
-      {item.evidence && <p>{item.evidence}</p>}
-      {item.state === "pending" && (open ? (
-        <form className="verification-form" onSubmit={async (event) => {
-          event.preventDefault();
-          const fields = new FormData(event.currentTarget);
-          setSaving(true);
-          setError("");
-          try {
-            const response = await fetch(`/api/work/${encodeURIComponent(workCode)}/verifications/${item.id}`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken() },
-              body: JSON.stringify(Object.fromEntries(fields)),
-            });
-            const result = response.headers.get("content-type")?.includes("application/json")
-              ? await response.json() : null;
-            if (!response.ok) throw new Error(result?.error ?? "No se pudo guardar el resultado.");
-            setOpen(false);
-            onSave();
-          } catch (error) {
-            setError(error instanceof Error ? error.message : "No se pudo guardar el resultado.");
-          } finally {
-            setSaving(false);
-          }
-        }}>
-          <label>Resultado
-            <select name="state" required defaultValue="" disabled={saving}>
-              <option value="" disabled>Elegí un resultado</option>
-              <option value="verified">Sin desvíos</option>
-              <option value="failed">Con desvío</option>
-            </select>
-          </label>
-          <label>Quién lo registró
-            <input name="checked_by" required maxLength={120} disabled={saving} />
-          </label>
-          <label>Nota (opcional)
-            <textarea name="evidence" maxLength={2000} disabled={saving} />
-          </label>
-          {error && <p className="error" role="alert">{error}</p>}
-          <div className="proposal-actions">
-            <button className="btn btn-primary" disabled={saving}>Guardar resultado</button>
-            <button className="btn btn-outline-primary" type="button" disabled={saving} onClick={() => setOpen(false)}>Cancelar</button>
-          </div>
-        </form>
-      ) : (
-        <button className="btn btn-outline-primary" type="button" onClick={() => setOpen(true)}>
-          Registrar resultado
-        </button>
-      ))}
+    <section className="panel source-document" aria-label="Documento de la fuente">
+      <header>
+        <div><h2>{source.title}</h2><p className="muted">Documento de demostración, revisión {source.revision}</p></div>
+        <button ref={close} className="btn" type="button" onClick={onClose}>Volver al ATS</button>
+      </header>
+      <p>{quote && start >= 0
+        ? <>{text.slice(0, start)}<mark>{quote}</mark>{text.slice(start + quote.length)}</>
+        : text}</p>
     </section>
   );
 }
@@ -225,57 +65,74 @@ function App() {
   const [work, setWork] = useState<Work>();
   const [workError, setWorkError] = useState("");
   const [chatError, setChatError] = useState("");
-  const [cited, setCited] = useState<Source[]>([]);
   const [waiting, setWaiting] = useState(false);
   const [chatProposals, setChatProposals] = useState<number[]>([]);
-  const [atsTarget, setAtsTarget] = useState<{ id: string; focus?: boolean }>();
-  const reference = work?.ats_reference;
+  const [target, setTarget] = useState<{ id: string; focus?: boolean; instant?: boolean }>();
+  const [document_, setDocument] = useState<{ source: Source; quote?: string }>();
+  const [leadingProposal, setLeadingProposal] = useState<Proposal>();
+  const [ticketRevision, setTicketRevision] = useState<number>();
+  const loaded = work !== undefined;
 
   useEffect(() => {
-    if (!reference || !atsTarget) return;
-    const element = document.getElementById(`ats-${atsTarget.id}`);
-    element?.scrollIntoView({ block: "center", inline: "nearest" });
-    if (atsTarget.focus) element?.focus({ preventScroll: true });
-  }, [reference, atsTarget]);
+    if (!loaded || !target || document_) return;
+    const element = document.getElementById(`ats-${target.id}`);
+    const calm = target.instant || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // En pantallas angostas el ATS queda arriba del chat: solo se va hasta ahí a pedido.
+    if (!target.focus && !matchMedia("(min-width: 901px)").matches) return;
+    element?.scrollIntoView({ block: "start", inline: "nearest", behavior: calm ? "auto" : "smooth" });
+    if (target.focus) element?.focus({ preventScroll: true });
+  }, [loaded, target, document_]);
 
-  function loadWork() {
-    setWorkError("");
-    fetch("/api/work/W-01")
-      .then((response) => {
-        if (!response.ok) throw new Error();
-        return response.json();
-      })
-      .then(setWork)
-      .catch(() => setWorkError("No se pudo cargar el trabajo de demostración."));
+  async function loadWork() {
+    try {
+      const response = await fetch("/api/work/W-01");
+      if (!response.ok) throw new Error();
+      const result: Work = await response.json();
+      setWork(result);
+      setWorkError("");
+      // Al abrir, el ATS arranca en los pasos. Si ya hubo un cambio, en el que cambió.
+      const changed = result.pending_proposals.length > 0 || (result.version?.number ?? 1) > 1;
+      setTarget((current) => current ?? { id: changed ? "paso-9" : "secuencia-de-carga", instant: true });
+    } catch {
+      setWorkError("No se pudo cargar el trabajo de demostración.");
+    }
   }
 
-  useEffect(loadWork, []);
+  useEffect(() => { loadWork(); }, []);
+
+  function saved(revision?: number) {
+    if (revision) {
+      setTicketRevision(revision);
+      setDocument(undefined);
+      setTarget({ id: "paso-9" });
+    }
+    loadWork();
+  }
+
+  function navigate(id: string) {
+    setDocument(undefined);
+    setTarget({ id, focus: true });
+  }
 
   const adapter: ChatModelAdapter = {
     async run({ messages, abortSignal }) {
       const last = messages.at(-1);
       const message = last?.content.map((part) => part.type === "text" ? part.text : "").join("");
       setChatError("");
-      setCited([]);
       setWaiting(true);
       try {
-        const response = await fetch("/api/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken() },
-          body: JSON.stringify({ message }),
-          signal: abortSignal,
-        });
-        if (!response.headers.get("content-type")?.includes("application/json")) {
-          throw new Error("El servidor no pudo procesar el mensaje.");
+        const result = await post("/api/chat", { message }, abortSignal);
+        if (result.ats_target) {
+          setDocument(undefined);
+          setTarget({ id: result.ats_target });
         }
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error);
-        setCited(result.sources);
-        if (result.ats_target) setAtsTarget({ id: result.ats_target });
-        if (result.proposal) setChatProposals((ids) => [...ids, result.proposal.id]);
+        if (result.proposal) {
+          setChatProposals((ids) => [...ids, result.proposal.id]);
+          loadWork();
+        }
         return {
           content: [{ type: "text", text: result.text }],
-          metadata: { custom: { proposal: result.proposal, atsTarget: result.ats_target } },
+          metadata: { custom: { proposal: result.proposal, atsTarget: result.ats_target, sources: result.sources } },
         };
       } catch (error) {
         if (!abortSignal.aborted) {
@@ -288,58 +145,90 @@ function App() {
     },
   };
   const runtime = useLocalRuntime(adapter);
+
+  const openSource: OpenSource = (source, quote) => setDocument({ source, quote });
+  const reference = work?.ats_reference;
+  const proposal = work?.pending_proposals[0];
+  const check = work?.verifications.find((item) => item.step_id === "destino");
+  const simulated = work?.observations.filter((item) => item.kind === "simulated").map((item) => item.description).join(" ");
+  const tag = check && <StateTag state={check.state} />;
+  const changed = (work?.version?.number ?? 1) > 1;
+
+  const details = work && (
+    <div className="step-details">
+      {proposal ? <>
+        <s>{proposal.before}</s>
+        <p className="after">{proposal.after}</p>
+      </> : check && check.state !== "pending" ? <>
+        <p className={`result ${check.state}`}>
+          Terreno y apoyos en {check.site}: {check.state === "verified" ? "sin desvíos" : "con desvío"}
+        </p>
+        <VerificationResult item={check} />
+      </> : (
+        <p className={changed ? "after" : "current"}>{work.version?.steps.find((step) => step.id === "destino")?.description}</p>
+      )}
+      {/* Después de un cambio, el resultado se registra desde el chat. */}
+      {check?.state === "pending" && !changed && !proposal && (
+        <VerificationStub key={check.id} item={check} workCode={work.code} onSave={loadWork} />
+      )}
+    </div>
+  );
+
+  // Lo que quedó abierto antes de recargar vuelve a aparecer en el chat.
+  const earlier = proposal && !chatProposals.includes(proposal.id) ? proposal : undefined;
+  useEffect(() => { if (earlier) setLeadingProposal(earlier); }, [earlier?.id]);
+  const leading = work && (leadingProposal
+    ? <ProposalCard key={leadingProposal.id} proposal={leadingProposal} work={work} onSave={saved}
+        onShowAts={() => navigate("paso-9")} onOpenSource={openSource} />
+    : changed && work.version?.number !== ticketRevision && check?.state === "pending"
+      && <VerificationStub key={check.id} item={check} workCode={work.code} onSave={loadWork} />);
+
   return (
     <main className="layout">
-      <header className="page-title">
-        <h1>Revisión de ATS</h1>
-        <span>Caso de demostración</span>
-      </header>
-      <section className="conversation" aria-label="Conversación">
+      <div className="work">
+        <header className="work-header">
+          <div>
+            <h1>{work?.task ?? "Revisión de ATS"}</h1>
+            {work && <p>ATS revisión {work.version?.number}. {simulated}</p>}
+          </div>
+          {work && <p className="destination-status" role="status">Descarga <strong>{work.site}</strong> {tag}</p>}
+        </header>
+        {document_ && <SourceDocument {...document_} onClose={() => setDocument(undefined)} />}
+        <section className={`panel ats${proposal ? " has-proposal" : ""}${changed ? " has-change" : ""}`} aria-label="ATS completo" tabIndex={0} hidden={!!document_}>
+          {workError && <p className="error" role="alert">{workError}</p>}
+          {!work && !workError && <p role="status">Cargando trabajo…</p>}
+          {work && (reference
+            ? <AtsDocument reference={reference} quote={proposal?.ats_quote} tag={tag} details={details} />
+            : <>
+              <ol className="steps">{work.version?.steps.map((step, index) => (
+                <li key={step.id} id={step.id === "destino" ? "ats-paso-9" : undefined} tabIndex={-1}
+                  className={step.id === "destino" ? "destination" : ""}>
+                  <span className="step-number">{index + 1}</span>
+                  <div>
+                    <h4>{step.title}{step.id === "destino" && tag}</h4>
+                    {step.id === "destino" ? details : <p>{step.description}</p>}
+                  </div>
+                </li>
+              ))}</ol>
+              <p className="muted" role="status">Esta revisión todavía no tiene una copia del ATS de referencia.</p>
+            </>)}
+        </section>
+      </div>
+      <section className="conversation panel" aria-label="Conversación">
         <AssistantRuntimeProvider runtime={runtime}>
           <Thread Text={TextPart} Reasoning={NoPart} ToolFallback={NoPart} ToolGroup={NoPart}
             permissions={null} attachments={null} addAttachment={null}
-            welcomeText="Describí la tarea o contá qué cambió en campo."
-            inputPlaceholder="Contá qué cambió en el trabajo…"
+            welcomeTitle="¿Qué cambió en el trabajo?"
+            welcomeText="Contalo como se lo dirías a un compañero."
+            inputPlaceholder="Contá qué cambió…"
+            leading={leading && <div className="leading">{leading}</div>}
             notices={chatError && <p className="error" role="alert">{chatError}</p>}
-            messageExtras={() => <MessageExtras onSave={loadWork} targets={reference?.targets} work={work}
-              onNavigate={(id) => setAtsTarget({ id, focus: true })} />}
-            composerNotice={waiting && <PendingActivity label="Consultando al agente…" />}
+            messageExtras={() => <MessageExtras work={work} onSave={saved}
+              onNavigate={navigate} onOpenSource={openSource} />}
+            composerNotice={waiting && <PendingActivity label="Consultando el ATS y las fuentes…" />}
           />
         </AssistantRuntimeProvider>
       </section>
-      <aside className="work" aria-label="Trabajo y evidencia">
-        {workError && <p role="alert">{workError}</p>}
-        {!work && !workError && <p role="status">Cargando trabajo…</p>}
-        {work && <>
-          <h2>{work.task}</h2>
-          <p>{work.code} · {work.site}{work.version && <> · ATS rev. {work.version.number}</>}</p>
-          {!reference && <ol className="steps">{work.version?.steps.map((step) => (
-            <li key={step.id}><strong>{step.title}</strong><p>{step.description}</p></li>
-          ))}</ol>}
-          {work.observations.filter((item) => item.kind === "simulated").map((item) => (
-            <p key={item.description} className="weather">{item.description}</p>
-          ))}
-          {work.verifications.filter((item) => !reference || item.step_id !== "destino").map((item) => (
-            <VerificationStatus key={item.id} item={item} workCode={work.code} onSave={loadWork} />
-          ))}
-          {work.pending_proposals?.filter((proposal) => !chatProposals.includes(proposal.id)).map((proposal) => (
-            <ProposalCard key={proposal.id} proposal={proposal} onSave={loadWork} />
-          ))}
-          {!reference && <p role="status">Esta revisión todavía no tiene una copia del ATS de referencia.</p>}
-          {reference && (
-            <AtsDocument reference={reference} target={atsTarget?.id} destinationDetails={
-              <>
-                <p>{work.version?.steps.find((step) => step.id === "destino")?.description}</p>
-                {work.verifications.filter((item) => item.step_id === "destino").map((item) => (
-                  <VerificationStatus key={item.id} item={item} workCode={work.code} onSave={loadWork} />
-                ))}
-              </>
-            } />
-          )}
-          <h3>{cited.length ? "Fuentes citadas" : "Fuentes del trabajo"}</h3>
-          <Evidence sources={cited.length ? cited : work.sources} />
-        </>}
-      </aside>
     </main>
   );
 }

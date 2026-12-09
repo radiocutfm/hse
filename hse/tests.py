@@ -12,6 +12,7 @@ from django.test import SimpleTestCase, TestCase
 from .agent import AgentChat
 from .demo import FRAGMENTS, seed
 from .models import AtsReference, AtsVersion, SourceFragment, Verification, Work
+from .urls import ats_quote
 
 
 class DemoApiTests(TestCase):
@@ -67,7 +68,7 @@ class DemoApiTests(TestCase):
             self.assertEqual(accepted.status_code, 200)
             self.assertEqual([source["code"] for source in accepted.json()["sources"]], ["F-DESTINO"])
             self.assertEqual(accepted.json()["ats_target"], "paso-9")
-            self.assertNotIn("[ATS:", accepted.json()["text"])
+            self.assertEqual(accepted.json()["text"], "Revisá el destino.")
             ask.return_value = "Revisá el documento. [ATS:inexistente]"
             unknown = await self.async_client.post(
                 "/api/chat", {"message": "¿Dónde está?"}, content_type="application/json",
@@ -80,6 +81,18 @@ class DemoApiTests(TestCase):
                 "/api/chat", {"message": "Cambió el destino."}, content_type="application/json",
             )
             self.assertEqual(rejected.status_code, 422)
+
+    def test_ats_quote_is_literal_text_from_step_nine(self):
+        version = AtsVersion.objects.get(work_id="W-01", number=1)
+        self.assertIsNone(ats_quote(version))
+        row = "| 8\\. Transporte | Choque. | Revisar terreno. |\n| 9\\. Preparar destino | Vuelco. | {} |\n"
+        for controls, expected in (
+            ("Avisar al llegar. Mirar el terreno. Delimitar.", "Avisar al llegar. Mirar el terreno."),
+            ("Delimitar el área.", None),
+            ("Mirar el **terreno**.", None),
+        ):
+            version.reference = AtsReference(pk=1, markdown=row.format(controls))
+            self.assertEqual(ats_quote(version), expected)
 
     async def test_proposal_keeps_cited_source_after_it_changes(self):
         base = await AtsVersion.objects.aget(work_id="W-01", number=1)
@@ -157,6 +170,8 @@ class DemoApiTests(TestCase):
         reloaded = (await self.async_client.get("/api/work/W-01")).json()
         self.assertEqual(reloaded["pending_proposals"], proposals[::-1])
         self.assertEqual(second["before"], "Revisar D-01")
+        self.assertEqual(second["previous_site"], "D-01")
+        self.assertIsNone(second["ats_quote"])
         self.assertEqual(second["sources"][0]["code"], "F-DESTINO")
         url = "/api/work/W-01/decisions"
         rejected = {"proposal_id": first["id"], "decision": "rejected"}
@@ -167,6 +182,9 @@ class DemoApiTests(TestCase):
         invalid = {**verification, "checked_by": " "}
         self.assertEqual((await self.async_client.post(
             verification_url, invalid, content_type="application/json",
+        )).status_code, 400)
+        self.assertEqual((await self.async_client.post(
+            verification_url, {**verification, "state": "failed", "evidence": " "}, content_type="application/json",
         )).status_code, 400)
         for _ in range(2):
             self.assertEqual((await self.async_client.post(
