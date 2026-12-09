@@ -30,7 +30,7 @@ weather = WeatherSource()
 turn_lock = asyncio.Lock()
 source_fields = ("code", "title", "revision", "text")
 verification_fields = ("id", "step_id", "site", "question", "state", "checked_by", "checked_at", "evidence")
-source_pattern = re.compile(r"\[(F-[A-Z0-9-]+)\]")
+source_pattern = re.compile(r"\[((?:F|TP|AR|INT)-[A-Z0-9-]+(?:@\d+(?:\.\d+)*)?)\]")
 mentioned_site_pattern = re.compile(r"\b(?:d[ \t]*-?[ \t]*|punto[ \t]+)([0-9]{1,2})\b", re.IGNORECASE)
 ats_target_pattern = re.compile(r"\[ATS:([a-z0-9-]+)\]")
 quote_pattern = re.compile(r"<cita>(.*?)</cita>", re.DOTALL)
@@ -225,7 +225,7 @@ def work_detail(request, code):
         ),
         "verifications": checks,
         "observations": list(work.observations.values("kind", "description", "site", "observed_at")),
-        "sources": list(work.sources.order_by("code").values(*source_fields)),
+        "sources": list(work.sources.exclude(lens_ref__startswith="transpile/").order_by("code").values(*source_fields)),
     })
 
 
@@ -281,7 +281,10 @@ def parse_changes(raw, version, current_site, message):
             changes.append({**change, "quote": quote})
     if not 1 <= len(changes) <= MAX_CHANGES:
         raise ValueError
-    return {"site": site, "reason": text(data["reason"]), "changes": changes}
+    sources = data.get("sources", [])
+    if not isinstance(sources, list) or len(sources) > 8 or any(not isinstance(code, str) for code in sources):
+        raise ValueError
+    return {"site": site, "reason": text(data["reason"]), "changes": changes, "sources": sources}
 
 
 @require_POST
@@ -435,6 +438,23 @@ async def answer_turn(turn, work):
     notes = json.dumps(version.steps if version else [], ensure_ascii=False)
     sections = ats_sections(version)
     references = [source async for source in work.sources.values(*source_fields)]
+    knowledge_instruction = "Usá solo lluvia_ayer cuando corresponda a la regla meteorológica."
+    if any(source["code"].startswith("TP-") for source in references):
+        knowledge_instruction = (
+            "Para justificar o revisar una condición de descarga de la pileta, consultá hse-kb. "
+            "Buscá con locate usando dos o tres términos, limit=1, kinds=[\"section\"] y "
+            "under=[\"transpile/procedimientos\"]. Para un cambio de destino con lluvia, buscá "
+            "\"terreno apoyos destino\" y \"lluvia suelo\". Usá entry.text de cada resultado. "
+            "Llamá a read solo si el resultado necesita contexto adicional. "
+            "Citá sección y revisión, como [TP-P01-S3@0.1] en una respuesta o TP-P01-S3@0.1 "
+            "en la lista sources de la propuesta. Completá esos IDs con los fragmentos leídos, "
+            "incluida la sección de clima si se reportó lluvia. Conservá quote como cita literal del ATS. "
+            "Si preguntan por un fundamento normativo, buscá la ficha individual por ID dentro de transpile/referencias. "
+            "El registro es orientativo. Distinguí el procedimiento sintético, la referencia técnica y el "
+            "texto oficial. Dejá pendiente la aplicabilidad o vigencia que requiera verificación oficial. "
+            "Usá lluvia_ayer para la consulta de la API meteorológica y las herramientas de hse-kb "
+            "solo cuando corresponda buscar un fundamento."
+        )
     can_report = turn.role == AtsRole.FIELD
     role_instruction = (
         "La persona en campo puede informar cambios y completar un reporte anterior."
@@ -458,17 +478,17 @@ async def answer_turn(turn, work):
         f"Incluí solo las partes del ATS que hay que volver a comprobar por ese cambio, de 1 a {MAX_CHANGES}, empezando por la más "
         "importante. Usá el id de un paso o, si corresponde a todo el trabajo, el de una sección. "
         "Si cambió la descarga, es una sola parte: el paso donde se prepara el destino o se posiciona el equipo. "
-        'Forma: {"site":null,"reason":"Cambió el malacate.","changes":[{"step":"id","after":"Queda por verificar …",'
+        'Forma: {"site":null,"reason":"Cambió el malacate.","sources":[],"changes":[{"step":"id","after":"Queda por verificar …",'
         '"check":"¿…?","quote":"…"}]}. site es el lugar nuevo, como D-02 (también si dicen D02 o punto 2), o null si no cambió. '
         "after es una oración sobre lo que cambió; si cambió la descarga, «Queda por verificar terreno y apoyos en D-02.». "
         "check es una pregunta corta que se responde mirando en el lugar, donde «sí» significa que está en condiciones. "
         "quote es una o dos frases seguidas de esa parte, copiadas sin modificar.\n"
-        "C) Preguntan algo del trabajo: contestá con una frase directa, por ejemplo «No, no se puede entrar.», solo con lo que "
-        "dice el ATS y sin indicaciones propias. Si no lo dice o está sin completar, aclaralo. Agregá una sola marca [ATS:id] de la "
+        "C) Preguntan por el ATS vigente: contestá con una frase directa según el documento y sin indicaciones propias. "
+        "Si no lo dice o está sin completar, aclaralo. Agregá una sola marca [ATS:id] de la "
         "parte más específica y una o más frases textuales de esa parte, cada una en <cita>…</cita>.\n"
         "D) Es administrativo o ajeno al trabajo: aclaralo en una frase, sin marca, citas ni propuesta.\n"
         "Nunca des por guardado un cambio. El Responsable decide y Operación en campo verifica. "
-        "Usá solo lluvia_ayer y únicamente cuando corresponda a la regla meteorológica.\n\n"
+        f"{knowledge_instruction}\n\n"
         f"Partes del ATS (id: título): {json.dumps(sections, ensure_ascii=False)}\n"
         f"Trabajo: {work.task}. Lugar actual: {work.site or 'sin definir'}. Notas vigentes: {notes}\n\n"
         f"ATS:\n{ats_prompt(version)}\n\nMensaje de la cuadrilla:\n{turn.message}"
@@ -488,12 +508,13 @@ async def answer_turn(turn, work):
     quotes = quote_pattern.findall(text)
     text = quote_pattern.sub("", ats_target_pattern.sub("", text))
     cited = set(source_pattern.findall(text))
-    allowed = {source["code"]: source for source in references}
+    allowed = {
+        source["code"] if source["code"].startswith("F-") else f"{source['code']}@{source['revision']}": source
+        for source in references
+    }
     if rainfall.consulted:
         allowed[RAIN_SOURCE] = rainfall.source()
         cited.add(RAIN_SOURCE)
-    if cited - allowed.keys():
-        return {"error": "La respuesta citó una fuente ajena al caso. Volvé a consultar."}, 422
     if marker and not can_report:
         if not rainfall.consulted:
             return {"text": "Pedile a Operación en campo que reporte el cambio en este chat."}, 200
@@ -505,11 +526,14 @@ async def answer_turn(turn, work):
             if version is None or not closing or trailing.strip():
                 raise ValueError
             data = parse_changes(raw, version, work.site, turn.message)
+            cited.update(data["sources"])
         except (AttributeError, KeyError, TypeError, ValueError):
             logger.warning("Propuesta inválida del agente: %s", raw_proposal)
             return {"error": "El agente devolvió una propuesta inválida. Volvé a consultar."}, 422
         count = len(data["changes"])
         text = "Cambia 1 parte del ATS. ¿La actualizo así?" if count == 1 else f"Cambian {count} partes del ATS. ¿Las actualizo así?"
+    if cited - allowed.keys():
+        return {"error": "La respuesta citó una fuente ajena al caso. Volvé a consultar."}, 422
     sources = [source for code, source in allowed.items() if code in cited]
     # La interfaz muestra las fuentes por su nombre.
     text = re.sub(r"[ \t]*" + source_pattern.pattern, "", text)

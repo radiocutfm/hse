@@ -1,3 +1,4 @@
+import re
 from datetime import timedelta
 from hashlib import sha256
 
@@ -17,6 +18,28 @@ FRAGMENTS = {
     "F-PREVIAS": ("Datos para el borrador", "pileta#datos-para-el-borrador"),
     "F-CLIMA": ("Contexto meteorológico", "pileta#contexto-meteorologico"),
 }
+transpile_code = re.compile(r"TP-(?:COM|P\d{2})-S\d+|(?:AR|INT)-[A-Z0-9-]+")
+
+
+def seed_sources(lens, work):
+    fragments = {code: (title, ref, "DEMO-1") for code, (title, ref) in FRAGMENTS.items()}
+    for entry in lens.entries:
+        if entry.kind != "section" or not entry.document.startswith("transpile/"):
+            continue
+        code = entry.title.partition(" — ")[0]
+        if transpile_code.fullmatch(code):
+            revision = lens.documents[entry.document].metadata["revision"]
+            fragments[code] = (entry.title, entry.location, revision)
+    obsolete = work.sources.filter(lens_ref__startswith="transpile/").exclude(code__in=fragments)
+    work.sources.remove(*obsolete)
+    for code, (title, ref, revision) in fragments.items():
+        text = lens.read(ref)
+        if code not in text:
+            raise ValueError(f"El fragmento {ref} no contiene el identificador {code}")
+        fragment, _ = SourceFragment.objects.update_or_create(
+            code=code, defaults={"title": title, "lens_ref": ref, "revision": revision, "text": text},
+        )
+        fragment.works.add(work)
 
 
 def attach_reference(work, path):
@@ -41,14 +64,7 @@ def seed(index, reference_path=ATS_REFERENCE_PATH, trailers_path=TRAILERS_REFERE
             "context": {"volumen": "70 m³", "tara": None, "equipo": None},
         },
     )
-    for code, (title, ref) in FRAGMENTS.items():
-        text = lens.read(ref)
-        if code not in text:
-            raise ValueError(f"El fragmento {ref} no contiene el identificador {code}")
-        fragment, _ = SourceFragment.objects.update_or_create(
-            code=code, defaults={"title": title, "lens_ref": ref, "revision": "DEMO-1", "text": text},
-        )
-        fragment.works.add(work)
+    seed_sources(lens, work)
     version, created = AtsVersion.objects.get_or_create(
         work=work,
         number=1,

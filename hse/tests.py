@@ -153,8 +153,8 @@ class DemoApiTests(TestCase):
     def change(self, step="paso-9", quote="Confirmar terreno.", **extra):
         return {"step": step, "after": f"Queda por verificar {step}.", "check": "¿Está bien?", "quote": quote, **extra}
 
-    async def report(self, message, changes, site=None, reason="Cambió algo."):
-        block = json.dumps({"site": site, "reason": reason, "changes": changes})
+    async def report(self, message, changes, site=None, reason="Cambió algo.", sources=()):
+        block = json.dumps({"site": site, "reason": reason, "changes": changes, "sources": sources})
         ask = AsyncMock(return_value=f"¿Lo actualizo? <propuesta>{block}</propuesta>")
         with patch("hse.urls.chat", SimpleNamespace(ask=ask)):
             return await self.async_client.post("/api/chat", {"message": message}, content_type="application/json")
@@ -234,6 +234,18 @@ class DemoApiTests(TestCase):
         response = (await self.report("Hay viento", [self.change("criterios-de-detencion", "Suspender por viento.")])).json()
         self.assertEqual(response["text"], "Cambia 1 parte del ATS. ¿La actualizo así?")
         self.assertEqual(response["proposal"]["changes"][0]["title"], "Criterios de detención")
+
+    async def test_proposal_persists_the_cited_procedure_revision(self):
+        await self.prepare_change()
+        evidence = {"code": "TP-P01-S3", "title": "Terreno y apoyos", "revision": "0.1", "text": "Revalidar tras lluvia."}
+        source = await SourceFragment.objects.acreate(**evidence, lens_ref="transpile/procedimientos/01-terreno-apoyos")
+        await source.works.aadd("W-01")
+        invalid = await self.report("Cambió a D-02", [self.change()], "D-02", sources=["TP-P01-S3@0.2"])
+        self.assertEqual(invalid.status_code, 422)
+        valid = await self.report("Cambió a D-02", [self.change()], "D-02", sources=["TP-P01-S3@0.1"])
+        self.assertEqual(valid.status_code, 200)
+        self.assertEqual(valid.json()["sources"], [evidence])
+        self.assertEqual((await ChangeProposal.objects.aget()).cited_evidence, [evidence])
 
     async def test_rainfall_source_and_follow_up_review(self):
         await self.prepare_change()

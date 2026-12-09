@@ -47,6 +47,10 @@ Abrí el mismo ATS con las dos cuentas. Los mensajes muestran quién los escribi
 
 Desde cualquiera de las cuentas, preguntá por el tiempo en lenguaje natural. Por ejemplo, «¿Hubo precipitaciones en la locación?» o «¿Cuál fue el acumulado pluvial del día anterior?». El agente consulta la herramienta MCP `lluvia_ayer` y muestra **18 mm de lluvia acumulada ayer**, con la fecha local, la ubicación y un enlace a la fuente simulada. Como Campo, podés seguir con «Revisemos el ATS por esa lluvia». El agente puede proponer verificaciones con una cita del ATS y la fuente meteorológica. Responsable decide si se guarda una revisión y Campo registra el resultado.
 
+### Consultar el fundamento de una revisión
+
+Como Campo en W-01, probá «Llovió anoche. La descarga pasó de D-01 a D-02 y todavía no revisamos el terreno ni los apoyos. ¿Qué queda por verificar y qué procedimiento lo respalda?». El [caso A de Transpile](knowledge/transpile/ejemplos.md#caso-a-destino-cambiado-despues-de-lluvia) muestra las búsquedas MCP y las fuentes esperadas.
+
 ## Estructura y estado
 
 - `hse/` alberga el cliente ACP, la API, los modelos, la migración inicial y el caso de demo.
