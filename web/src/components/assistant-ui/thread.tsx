@@ -125,6 +125,7 @@ const ThreadMessage = memo(function ThreadMessage({
   trailing,
 }: Pick<ThreadProps, "Text" | "Reasoning" | "ToolFallback" | "ToolGroup" | "messageExtras" | "assistantName" | "assistantLogo"> & { trailing?: ReactNode }) {
   const role = useAuiState((s) => s.message.role);
+  const author = useAuiState((s) => s.message.metadata?.custom?.author) as string | undefined;
   const id = useAuiState((s) => s.message.id);
   const running = useAuiState((s) => s.message.status?.type === "running");
   const isLast = useAuiState((s) => s.message.isLast);
@@ -134,7 +135,7 @@ const ThreadMessage = memo(function ThreadMessage({
       className={`message assistant${running ? " is-running" : ""}`}
       data-slot="aui_assistant-message-root"
     >
-      <MessageAuthor name={assistantName} logo={assistantLogo} />
+      <MessageAuthor name={author ?? assistantName} logo={assistantLogo} />
       {/* La actividad del turno va en un lugar fijo, con o sin llamadas: así no se vuelve a
           montar al llegar la primera herramienta ni cuando la respuesta se detiene sin llamadas. */}
       <ToolGroup indices={[]} />
@@ -168,12 +169,14 @@ function MessageAuthor({ name, logo }: { name?: string; logo?: string }) {
 }
 
 function UserMessage() {
+  const author = useAuiState((s) => s.message.metadata?.custom?.author) as string | undefined;
+  const own = useAuiState((s) => s.message.metadata?.custom?.own);
   return (
     <MessagePrimitive.Root
-      className="message user"
+      className={`message user${own ? " own" : ""}`}
       data-slot="aui_user-message-root"
     >
-      <strong>Tú</strong>
+      <MessageAuthor name={author ?? "Vos"} />
       <MessagePrimitive.Attachments>
         {() => (
           <AttachmentPrimitive.Root className="attachment">

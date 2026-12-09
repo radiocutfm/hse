@@ -8,16 +8,20 @@ from unittest.mock import AsyncMock, patch
 from acp import text_block
 from acp.schema import AgentMessageChunk, ToolCallStart
 from django.contrib.auth import get_user_model
-from django.test import SimpleTestCase, TestCase
+from django.test import AsyncClient, Client, SimpleTestCase, TestCase
 
+from .accounts import seed_accounts
 from .agent import AgentChat
 from .demo import FRAGMENTS, seed
-from .models import AtsReference, AtsVersion, SourceFragment, Verification, Work
+from .models import AtsReference, AtsRole, AtsVersion, Observation, SourceFragment, Verification, Work
 
 
 class DemoApiTests(TestCase):
     @classmethod
     def setUpTestData(cls):
+        seed_accounts()
+        cls.field = get_user_model().objects.get(username=AtsRole.FIELD)
+        cls.responsible = get_user_model().objects.get(username=AtsRole.RESPONSIBLE)
         work = Work.objects.create(code="W-01", task="Traslado", site="D-01")
         AtsVersion.objects.create(work=work, number=1, recorded_by="demo")
         fragment = SourceFragment.objects.create(
@@ -26,6 +30,26 @@ class DemoApiTests(TestCase):
         )
         fragment.works.add(work)
         SourceFragment.objects.create(code="F-OTRO", title="Referencia ajena")
+
+    def setUp(self):
+        self.client.force_login(self.field)
+        self.async_client.force_login(self.field)
+        self.responsible_client = AsyncClient()
+        self.responsible_client.force_login(self.responsible)
+
+    def test_login_requires_credentials_of_an_ats_member(self):
+        self.field.set_password("campo-demo-test")
+        self.field.save(update_fields=["password"])
+        visitor = Client()
+        self.assertEqual(visitor.get("/api/work/W-01").status_code, 401)
+        self.assertEqual(visitor.post("/api/session", {"username": "campo", "password": "incorrecta"},
+                                      content_type="application/json").status_code, 401)
+        response = visitor.post("/api/session", {"username": "campo", "password": "campo-demo-test"},
+                                content_type="application/json")
+        self.assertEqual(response.json(), {"user": {"username": "campo", "role": "campo"}})
+        self.assertEqual(visitor.get("/api/work/W-01").status_code, 200)
+        visitor.post("/api/session/logout")
+        self.assertEqual(visitor.get("/api/work/W-01").status_code, 401)
 
     def test_work_returns_its_versions_and_sources(self):
         result = self.client.get("/api/work/W-01").json()
@@ -133,7 +157,52 @@ class DemoApiTests(TestCase):
             return await self.async_client.post("/api/chat", {"message": message}, content_type="application/json")
 
     async def send(self, path, **payload):
-        return await self.async_client.post(f"/api/work/W-01/{path}", payload, content_type="application/json")
+        client = self.responsible_client if path == "decisions" else self.async_client
+        return await client.post(f"/api/work/W-01/{path}", payload, content_type="application/json")
+
+    async def test_both_users_share_the_chat_with_distinct_permissions(self):
+        await self.prepare_change()
+        report = await self.report("Cambia a D-02", [self.change()], "D-02")
+        proposal = report.json()["proposal"]
+        with patch("hse.urls.chat", SimpleNamespace(ask=AsyncMock(return_value="El ATS está en revisión 1."))) as agent:
+            response = await self.responsible_client.post(
+                "/api/chat", {"message": "¿Qué revisión tiene el ATS?"}, content_type="application/json",
+            )
+            self.assertEqual(response.status_code, 200)
+            agent.ask.assert_awaited_once()
+            self.assertEqual(agent.ask.call_args.args[1], "W-01")
+            self.assertIn("Escribe responsable (Responsable)", agent.ask.call_args.args[0])
+            agent.ask.return_value = '<propuesta>{"changes":[]}</propuesta>'
+            response = await self.responsible_client.post(
+                "/api/chat", {"message": "Cambió el equipo"}, content_type="application/json",
+            )
+            self.assertIn("Operación en campo", response.json()["text"])
+
+        path = "/api/work/W-01"
+        field_decision = await self.async_client.post(
+            f"{path}/decisions", {"proposal_id": proposal["id"], "decision": "accepted"},
+            content_type="application/json",
+        )
+        self.assertEqual(field_decision.status_code, 403)
+        self.assertEqual((await self.send("decisions", proposal_id=proposal["id"], decision="accepted")).status_code, 200)
+        work = (await self.responsible_client.get(path)).json()
+        check_id = work["verifications"][0]["id"]
+        verification_path = f"verifications/{check_id}"
+        result = {"state": "verified", "evidence": "Revisado.", "checked_by": "Nombre ajeno"}
+        self.assertEqual((await self.responsible_client.post(
+            f"{path}/{verification_path}", result, content_type="application/json",
+        )).status_code, 403)
+        self.assertEqual((await self.send(verification_path, **result)).status_code, 200)
+        left = (await self.async_client.get(path)).json()
+        right = (await self.responsible_client.get(path)).json()
+        self.assertEqual(left, right)
+        self.assertEqual([(item["author"], item["role"]) for item in left["chat"]],
+                         [("campo", "campo"), ("responsable", "responsable"), ("responsable", "responsable")])
+        self.assertEqual(left["chat"][1]["reply"]["text"], "El ATS está en revisión 1.")
+        decision = left["chat"][0]["reply"]["proposal"]
+        self.assertEqual((decision["result_version"], decision["decided_by"]), (2, "responsable"))
+        self.assertEqual(left["verifications"][0]["checked_by"], "campo")
+        self.assertEqual((await Observation.objects.aget()).origin, "campo")
 
     async def test_changes_are_checked_against_the_ats_and_the_message(self):
         await self.prepare_change()
@@ -195,8 +264,8 @@ class DemoApiTests(TestCase):
 
     async def test_results_belong_to_the_place_where_they_were_checked(self):
         check = await self.prepare_change()
-        path, result = f"verifications/{check.pk}", {"state": "verified", "checked_by": "Operadora demo", "evidence": "Firme."}
-        self.assertEqual((await self.send(path, **{**result, "checked_by": " "})).status_code, 400)
+        path, result = f"verifications/{check.pk}", {"state": "verified", "evidence": "Firme."}
+        self.assertEqual((await self.send(path, **{**result, "state": "pendiente"})).status_code, 400)
         self.assertEqual((await self.send(path, **{**result, "state": "failed", "evidence": " "})).status_code, 400)
         for _ in range(2):
             self.assertEqual((await self.send(path, **result)).status_code, 200)

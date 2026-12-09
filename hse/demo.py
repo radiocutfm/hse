@@ -5,6 +5,7 @@ from django.db import transaction
 from django.utils import timezone
 from sphinx_lens import Lens
 
+from .accounts import seed_accounts
 from .models import AtsReference, AtsVersion, Observation, SourceFragment, Verification, Work
 from .settings import ROOT
 
@@ -29,6 +30,7 @@ def attach_reference(work, path):
 
 @transaction.atomic
 def seed(index, reference_path=ATS_REFERENCE_PATH, trailers_path=TRAILERS_REFERENCE_PATH):
+    seed_accounts()
     lens = Lens.open(index)
     work, _ = Work.objects.get_or_create(
         code=WORK_CODE,

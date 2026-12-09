@@ -20,20 +20,28 @@ Con un adaptador ya instalado, usá su ejecutable después de `--agent`. Por eje
 
 El comando abre `http://127.0.0.1:8765/`. Aplica las migraciones y carga un ATS inicial. Levanta Sphinx Lens por MCP y pasa su URL en `session/new` al agente seleccionado. El chat envía texto por HTTP a Django, que intercambia mensajes ACP por stdio y valida los IDs de las citas. El ATS y las fuentes se leen de SQLite. Al iniciar, si la revisión actual todavía no tiene un ATS de referencia, se importa una copia del Markdown local. Las nuevas revisiones conservan el vínculo a esa copia. Para regenerar el índice tras modificar `knowledge/`, ejecutá `uv run hse compile-kb` y reiniciá el chat.
 
-El prototipo comparte una sesión ACP para la demo local. Una consulta se procesa por vez. Los agentes suelen necesitar una cuenta propia y soporte para MCP HTTP. El directorio de trabajo que se les pasa es temporal y el MCP ofrece solo los documentos sintéticos de `knowledge/`. Cada consulta le envía al agente el ATS guardado, así que importá una copia sin datos de empresas ni personas.
+Cada ATS tiene un chat compartido y una sesión ACP. Django guarda los mensajes y las respuestas en SQLite y procesa una consulta por vez. Los agentes suelen necesitar una cuenta propia y soporte para MCP HTTP. El directorio de trabajo que se les pasa es temporal y el MCP ofrece solo los documentos sintéticos de `knowledge/`. Cada consulta le envía al agente el ATS guardado, así que importá una copia sin datos de empresas ni personas.
+
+El primer arranque crea las cuentas de demo. Configurá las contraseñas en otra terminal usando la misma base del servidor.
+
+```bash
+uv run python manage.py changepassword responsable
+uv run python manage.py changepassword campo
+```
+
+Abrí dos perfiles de navegador, o una ventana normal y otra de incógnito. Entrá al mismo ATS como `responsable` y como `campo`. Ambos pueden escribir en el chat. **Responsable** acepta, edita o rechaza las propuestas. **Responsable de operación en campo** reporta cambios y registra los resultados de las verificaciones.
 
 ## Caso de prueba manual
 
-Abrí la app y ejecutá las consultas en el mismo chat. La respuesta se muestra al terminar el turno del agente.
+Abrí el mismo ATS con las dos cuentas. Los mensajes muestran quién los escribió y las respuestas del chat se identifican como **Agente IA**.
 
 | Paso | Acción | Resultado esperado |
 | --- | --- | --- |
 | 1. Elegir el ATS | En el inicio, abrí **Traslado de una pileta de lodo vacía**. | Aparecen **W-01**, **D-01**, la revisión 1 y el ATS completo de referencia si se importó desde `knowledge/ats-pileta-general.md`. El pronóstico está marcado como simulado. |
-| 2. Consultar la KB | «¿Qué datos nos faltan para preparar el traslado de la pileta? Consultá la KB y citá la fuente». | Menciona datos faltantes como la tara, el equipo y los responsables. Tocá **Fuente** y comprobá en el panel izquierdo que el documento respalde la respuesta. |
-| 3. Cambiar el destino | «Llovió anoche y nos movieron la descarga a D-02. Todavía no revisamos el terreno ni los apoyos. ¿Qué queda pendiente?». | Aparece en el chat una propuesta con el antes, el después y una cita textual del paso 9. El ATS se desplaza a **Preparar destino** y resalta la misma frase. Sin el ATS completo, la tarjeta cita la fuente de demostración. |
-| 4. Cambiar un detalle administrativo | «También cambió la oficina donde entregamos la planilla. La descarga sigue en D-02. ¿Eso cambia qué debemos revisar?». | Mantiene el pendiente de D-02 y trata el cambio de oficina como administrativo. |
-| 5. Guardar el cambio | Aceptá la propuesta. | El encabezado muestra **D-02**, revisión 2 y **Sin verificar**. La tarjeta pasa a **¡Cambio aceptado!** y ofrece **Registrar resultado** para terreno y apoyos. |
-| 6. Registrar el resultado y recargar | En la tarjeta del chat, elegí **Registrar resultado**, indicá quién lo revisó y guardá. Un desvío pide contar qué encontraron. | El resultado aparece también en el paso 9 del ATS y se conserva al recargar. Un cambio posterior de lugar abre un nuevo resultado pendiente. |
+| 2. Consultar el ATS | Desde cualquiera de las cuentas, preguntá qué hay que confirmar al llegar al destino. | Ambas ven la consulta y la respuesta. Tocá **Ver en el ATS** para abrir el paso citado. |
+| 3. Cambiar el destino | Como `campo`, escribí «Nos movieron la descarga a D-02. Todavía no revisamos el terreno ni los apoyos». | Las dos cuentas ven la propuesta con el antes, el después y una cita textual del paso 9. |
+| 4. Guardar el cambio | Como `responsable`, aceptá la propuesta o editá el texto antes de guardarla. | El encabezado muestra **D-02**, revisión 2 y **Sin verificar**. Ambas cuentas ven el cambio aceptado. |
+| 5. Registrar el resultado | Como `campo`, elegí **Registrar resultado** y guardá. Para registrar un desvío, ingresá una nota. | Ambas cuentas ven el resultado con el usuario que lo registró. Recargar conserva el chat y el resultado. |
 
 ## Estructura y estado
 

@@ -28,10 +28,11 @@ export function VerificationResult({ item }: { item: Verification }) {
   );
 }
 
-export function VerificationStub({ item, title, workCode, onSave }: {
+export function VerificationStub({ item, title, workCode, canVerify, onSave }: {
   item: Verification;
   title: string;
   workCode: string;
+  canVerify: boolean;
   onSave: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -73,7 +74,9 @@ export function VerificationStub({ item, title, workCode, onSave }: {
           {title}
         </p>
         <p>{item.question}</p>
-        <button className="btn btn-dark" type="button" onClick={() => setOpen(true)}>Registrar resultado</button>
+        {canVerify
+          ? <button className="btn btn-dark" type="button" onClick={() => setOpen(true)}>Registrar resultado</button>
+          : <p>Resultado a cargo de Operación en campo.</p>}
       </> : (
         <form onSubmit={save}>
           <fieldset disabled={saving}>
@@ -86,9 +89,6 @@ export function VerificationStub({ item, title, workCode, onSave }: {
                 </label>
               ))}
             </div>
-            <label>Quién lo revisó
-              <input name="checked_by" required maxLength={120} />
-            </label>
             <label>{state === "failed" ? "Qué encontró" : "Nota (opcional)"}
               <textarea name="evidence" rows={1} maxLength={2000} required={state === "failed"} />
             </label>

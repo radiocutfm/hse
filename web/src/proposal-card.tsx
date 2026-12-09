@@ -1,20 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import { post, type Proposal, type Source, type Work } from "./api";
+import { post, type Proposal, type Source, type User, type Work } from "./api";
 import { VerificationStub } from "./verification";
 
 export type OpenSource = (source: Source) => void;
 
-export function ProposalCard({ proposal, workCode, work, onSave, onShowAts }: {
+export function ProposalCard({ proposal, workCode, work, role, onSave, onShowAts }: {
   proposal: Proposal;
   workCode: string;
   work?: Work;
+  role: User["role"];
   onSave: (revision?: number, step?: string) => void;
   onShowAts: (step: string) => void;
 }) {
   const [edits, setEdits] = useState<Record<string, string> | null>(null);
   const [saving, setSaving] = useState(false);
-  const [outcome, setOutcome] = useState<number | "rejected" | null>(null);
   const [error, setError] = useState("");
+  const outcome = proposal.decision === "rejected" ? "rejected" : proposal.result_version;
   const { changes } = proposal;
   const single = changes.length === 1;
   const ticket = useRef<HTMLElement>(null);
@@ -40,7 +41,6 @@ export function ProposalCard({ proposal, workCode, work, onSave, onShowAts }: {
     setError("");
     try {
       const result = await post(`/api/work/${workCode}/decisions`, { proposal_id: proposal.id, decision, after: edits });
-      setOutcome(decision === "rejected" ? "rejected" : result.version);
       onSave(decision === "rejected" ? undefined : result.version, changes[0].step);
     } catch (error) {
       setError(error instanceof Error ? error.message : "No se pudo guardar la decisión.");
@@ -53,7 +53,7 @@ export function ProposalCard({ proposal, workCode, work, onSave, onShowAts }: {
     return (
       <section className="rejected-card" aria-label="Cambio rechazado">
         <h3>Cambio rechazado</h3>
-        <p role="status">El ATS sigue en la revisión {proposal.version}.</p>
+        <p role="status">Rechazado por {proposal.decided_by} en la revisión {proposal.version}.</p>
       </section>
     );
   }
@@ -78,12 +78,12 @@ export function ProposalCard({ proposal, workCode, work, onSave, onShowAts }: {
             </p>
           ) : <p className="ticket-reason">{proposal.reason}</p>}
           <div className="ticket-foot">
-            <span>ATS revisión {outcome} guardada</span>
+            <span>ATS revisión {outcome} guardada por {proposal.decided_by}</span>
             <button className="link" type="button" onClick={() => onShowAts(changes[0].step)}>Ver en el ATS</button>
           </div>
         </div>
         {work && checks.map((item) => (
-          <VerificationStub key={item.id} item={item} workCode={workCode} onSave={() => onSave()}
+          <VerificationStub key={item.id} item={item} workCode={workCode} canVerify={role === "campo"} onSave={() => onSave()}
             title={single && proposal.site ? `Ahora falta verificar ${proposal.site}`
               : work.ats_reference?.targets[item.step_id] ?? "Ahora falta verificar"} />
         ))}
@@ -92,6 +92,10 @@ export function ProposalCard({ proposal, workCode, work, onSave, onShowAts }: {
         )}
       </section>
     );
+  }
+
+  if (work?.version && work.version.number !== proposal.version) {
+    return <p className="stub replaced">La revisión {work.version.number} dejó esta propuesta fuera de vigencia.</p>;
   }
 
   return (
@@ -111,7 +115,7 @@ export function ProposalCard({ proposal, workCode, work, onSave, onShowAts }: {
           </button>
         </div>
       ))}
-      <div className="actions">
+      {role === "responsable" ? <div className="actions">
         {edits === null ? <>
           <button type="button" className="btn btn-primary" disabled={saving} onClick={() => decide("accepted")}>{single ? "Aceptar" : "Aceptar todo"}</button>
           <button type="button" className="btn" disabled={saving}
@@ -122,7 +126,7 @@ export function ProposalCard({ proposal, workCode, work, onSave, onShowAts }: {
             onClick={() => decide("edited")}>Guardar edición</button>
           <button type="button" className="btn" disabled={saving} onClick={() => setEdits(null)}>Cancelar</button>
         </>}
-      </div>
+      </div> : <p className="muted">Pendiente de decisión del Responsable.</p>}
       {error && <p className="error" role="alert">{error}</p>}
     </section>
   );

@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { AssistantRuntimeProvider, useAuiState, useLocalRuntime, type ChatModelAdapter } from "@assistant-ui/react";
+import { AssistantRuntimeProvider, useAuiState, useExternalStoreRuntime, type ThreadMessageLike } from "@assistant-ui/react";
 import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
 import { PendingActivity } from "./activity_view";
-import { post, sourceBody, type Proposal, type Source, type Work } from "./api";
+import { post, roleLabels, sourceBody, type Proposal, type Source, type User, type Work } from "./api";
 import { Brand } from "./brand";
 import { AtsDocument, AtsExcerpt } from "./ats-document";
 import { Home, RevisionBadge } from "./home";
@@ -22,9 +22,10 @@ function TextPart() {
   />;
 }
 
-function MessageExtras({ code, work, onSave, onNavigate, onOpenSource }: {
+function MessageExtras({ code, work, role, onSave, onNavigate, onOpenSource }: {
   code: string;
   work?: Work;
+  role: User["role"];
   onSave: (revision?: number, step?: string) => void;
   onNavigate: (target: string) => void;
   onOpenSource: OpenSource;
@@ -34,7 +35,7 @@ function MessageExtras({ code, work, onSave, onNavigate, onOpenSource }: {
   const sources = useAuiState((s) => s.message.metadata?.custom?.sources) as Source[] | undefined;
   const excerpt = useAuiState((s) => s.message.metadata?.custom?.atsExcerpt) as { title: string; markdown: string } | undefined;
   if (proposal) {
-    return <ProposalCard proposal={proposal} workCode={code} work={work} onSave={onSave}
+    return <ProposalCard proposal={proposal} workCode={code} work={work} role={role} onSave={onSave}
       onShowAts={onNavigate} />;
   }
   const title = target && work?.ats_reference?.targets[target];
@@ -62,21 +63,19 @@ function SourceDocument({ source, onClose }: { source: Source; onClose: () => vo
   );
 }
 
-function Workspace({ code, active }: { code: string; active: boolean }) {
+function Workspace({ code, user, onSessionEnded }: { code: string; user: User; onSessionEnded: () => void }) {
   const root = useRef<HTMLDivElement>(null);
   const [work, setWork] = useState<Work>();
   const [workError, setWorkError] = useState("");
   const [chatError, setChatError] = useState("");
   const [waiting, setWaiting] = useState(false);
-  const [chatProposals, setChatProposals] = useState<number[]>([]);
   const [target, setTarget] = useState<{ id: string; focus?: boolean; instant?: boolean; plain?: boolean }>();
   const [document_, setDocument] = useState<Source>();
-  const [leadingProposal, setLeadingProposal] = useState<Proposal>();
-  const [ticketRevision, setTicketRevision] = useState<number>();
+  const requested = useRef(0);
   const loaded = work !== undefined;
 
   useEffect(() => {
-    if (!active || !loaded || !target || document_) return;
+    if (!loaded || !target || document_) return;
     const element = root.current?.querySelector(`#ats-${CSS.escape(target.id)}`) as HTMLElement | null;
     const calm = target.instant || matchMedia("(prefers-reduced-motion: reduce)").matches;
     // En pantallas angostas el ATS queda arriba del chat: solo se va hasta ahí a pedido.
@@ -88,13 +87,17 @@ function Workspace({ code, active }: { code: string; active: boolean }) {
     panel.scrollTo({ top, behavior: calm ? "auto" : "smooth" });
     if (target.focus && !matchMedia("(min-width: 901px)").matches) panel.scrollIntoView({ block: "start" });
     if (target.focus) element.focus({ preventScroll: true });
-  }, [active, loaded, target, document_]);
+  }, [loaded, target, document_]);
 
   async function loadWork() {
+    const request = ++requested.current;
     try {
       const response = await fetch(`/api/work/${encodeURIComponent(code)}`);
+      if (request !== requested.current) return;
+      if (response.status === 401) return onSessionEnded();
       if (!response.ok) throw new Error();
       const result: Work = await response.json();
+      if (request !== requested.current) return;
       setWork(result);
       setWorkError("");
       // Al abrir, el ATS arranca en los pasos. Si hay algo abierto, en el paso que corresponde.
@@ -104,15 +107,21 @@ function Workspace({ code, active }: { code: string; active: boolean }) {
       const id = open ?? steps;
       if (id) setTarget((current) => current ?? { id, instant: true, plain: true });
     } catch {
-      setWorkError("No se pudo cargar el trabajo de demostración.");
+      if (request === requested.current) setWorkError("No se pudo cargar el trabajo de demostración.");
     }
   }
 
-  useEffect(() => { loadWork(); }, []);
+  useEffect(() => {
+    loadWork();
+    const interval = setInterval(loadWork, 1500);
+    return () => {
+      clearInterval(interval);
+      requested.current++;
+    };
+  }, [code]);
 
   function saved(revision?: number, step?: string) {
     if (revision && step) {
-      setTicketRevision(revision);
       setDocument(undefined);
       setTarget({ id: step, plain: true });
     }
@@ -124,37 +133,44 @@ function Workspace({ code, active }: { code: string; active: boolean }) {
     setTarget({ id, focus: true });
   }
 
-  const adapter: ChatModelAdapter = {
-    async run({ messages, abortSignal }) {
-      const last = messages.at(-1);
-      const message = last?.content.map((part) => part.type === "text" ? part.text : "").join("");
+  const messages = useMemo(() => (work?.chat ?? []).flatMap((turn) => {
+    const history: ThreadMessageLike[] = [{
+      id: `user-${turn.id}`, role: "user", content: turn.message,
+      metadata: { custom: { author: `${turn.author} · ${roleLabels[turn.role]}`, own: turn.author === user.username } },
+    }];
+    if (turn.reply) {
+      const { text, error, proposal, ats_target, ats_excerpt, sources } = turn.reply;
+      history.push({
+        id: `assistant-${turn.id}`, role: "assistant", content: text ?? error ?? "",
+        metadata: { custom: { author: error ? "Sistema" : undefined, proposal, atsTarget: ats_target, atsExcerpt: ats_excerpt, sources } },
+      });
+    }
+    return history;
+  }), [work?.chat, user.username]);
+
+  const busy = waiting || !!work?.chat.some((turn) => turn.reply === null);
+  const runtime = useExternalStoreRuntime({
+    messages,
+    convertMessage: (message: ThreadMessageLike) => message,
+    isSendDisabled: busy || !work,
+    async onNew(draft) {
+      const message = draft.content.map((part) => part.type === "text" ? part.text : "").join("");
       setChatError("");
       setWaiting(true);
       try {
-        const result = await post("/api/chat", { work: code, message }, abortSignal);
+        const result = await post("/api/chat", { work: code, message });
         if (result.ats_target) {
           setDocument(undefined);
           setTarget({ id: result.ats_target });
         }
-        if (result.proposal) {
-          setChatProposals((ids) => [...ids, result.proposal.id]);
-          loadWork();
-        }
-        return {
-          content: [{ type: "text", text: result.text }],
-          metadata: { custom: { proposal: result.proposal, atsTarget: result.ats_target, atsExcerpt: result.ats_excerpt, sources: result.sources } },
-        };
       } catch (error) {
-        if (!abortSignal.aborted) {
-          setChatError(error instanceof Error ? error.message : "El agente no respondió.");
-        }
-        throw error;
+        setChatError(error instanceof Error ? error.message : "El agente no respondió.");
       } finally {
+        await loadWork();
         setWaiting(false);
       }
     },
-  };
-  const runtime = useLocalRuntime(adapter);
+  });
 
   const reference = work?.ats_reference;
   const proposal = work?.pending_proposals[0];
@@ -185,19 +201,21 @@ function Workspace({ code, active }: { code: string; active: boolean }) {
     }];
   }));
 
-  // Lo que quedó abierto antes de recargar vuelve a aparecer en el chat.
-  const earlier = proposal && !chatProposals.includes(proposal.id) ? proposal : undefined;
-  useEffect(() => { if (earlier) setLeadingProposal(earlier); }, [earlier?.id]);
-  const unchecked = work?.version?.number === ticketRevision ? [] : work?.verifications.filter((item) => item.state === "pending") ?? [];
-  const leading = leadingProposal
-    ? <ProposalCard key={leadingProposal.id} proposal={leadingProposal} workCode={code} work={work} onSave={saved} onShowAts={navigate} />
-    : unchecked.length > 0 && unchecked.map((item) => (
-      <VerificationStub key={item.id} item={item} workCode={code} onSave={loadWork}
-        title={unchecked.length === 1 && item.site ? `Falta verificar ${item.site}` : reference?.targets[item.step_id] ?? "Falta verificar"} />
-    ));
+  const chatProposals = work?.chat.flatMap((turn) => turn.reply?.proposal ? [turn.reply.proposal] : []) ?? [];
+  const earlier = work?.pending_proposals.filter((item) => !chatProposals.some(({ id }) => id === item.id)) ?? [];
+  const unchecked = work?.verifications.filter((item) => item.state === "pending" && !chatProposals.some(
+    (ticket) => ticket.result_version === work.version?.number && ticket.changes.some(({ step }) => step === item.step_id),
+  )) ?? [];
+  const leading = (earlier.length > 0 || unchecked.length > 0) && <div className="leading">
+    {earlier.map((item) => <ProposalCard key={item.id} proposal={item} workCode={code}
+      work={work} role={user.role} onSave={saved} onShowAts={navigate} />)}
+    {unchecked.map((item) => <VerificationStub key={item.id} item={item} workCode={code}
+      canVerify={user.role === "campo"} onSave={loadWork}
+      title={unchecked.length === 1 && item.site ? `Falta verificar ${item.site}` : reference?.targets[item.step_id] ?? "Falta verificar"} />)}
+  </div>;
 
   return (
-    <div className="layout" ref={root} hidden={!active}>
+    <div className="layout" ref={root}>
       <div className="work">
         <header className="work-header">
           <div>
@@ -225,14 +243,15 @@ function Workspace({ code, active }: { code: string; active: boolean }) {
         <AssistantRuntimeProvider runtime={runtime}>
           <Thread Text={TextPart} Reasoning={NoPart} ToolFallback={NoPart} ToolGroup={NoPart}
             permissions={null} attachments={null} addAttachment={null}
-            welcomeTitle="¿Qué cambió en el trabajo?"
-            welcomeText="Contalo como se lo dirías a un compañero."
-            inputPlaceholder="Contá qué cambió o preguntá…"
-            leading={leading && <div className="leading">{leading}</div>}
+            assistantName="Agente IA"
+            welcomeTitle="Conversación del ATS"
+            welcomeText={user.role === "campo" ? "Reportá cambios o consultá el ATS." : "Consultá el ATS y decidí sobre los cambios reportados."}
+            inputPlaceholder={user.role === "campo" ? "Contá qué cambió o preguntá…" : "Escribí un mensaje…"}
+            leading={leading}
             notices={chatError && <p className="error" role="alert">{chatError}</p>}
-            messageExtras={() => <MessageExtras code={code} work={work} onSave={saved}
+            messageExtras={() => <MessageExtras code={code} work={work} role={user.role} onSave={saved}
               onNavigate={navigate} onOpenSource={setDocument} />}
-            composerNotice={waiting && <PendingActivity label="Consultando el ATS y las fuentes…" />}
+            composerNotice={busy && <PendingActivity label="El agente IA está consultando el ATS…" />}
           />
         </AssistantRuntimeProvider>
       </section>
@@ -243,21 +262,71 @@ function Workspace({ code, active }: { code: string; active: boolean }) {
 // El trabajo elegido va en la dirección (#W-01), así funcionan «atrás» y recargar.
 const selectedWork = () => location.hash.slice(1).match(/^[\w-]+$/)?.[0];
 
+function SignIn({ onLogin }: { onLogin: (user: User) => void }) {
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(event.currentTarget));
+    setPending(true);
+    setError("");
+    try {
+      const session = await post("/api/session", fields);
+      onLogin(session.user);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "No se pudo iniciar sesión.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <section className="panel sign-in">
+    <h1>Entrar al ATS</h1>
+    <form onSubmit={submit}>
+      <label>Usuario<input name="username" autoComplete="username" required /></label>
+      <label>Contraseña<input name="password" type="password" autoComplete="current-password" required /></label>
+      {error && <p role="alert" className="error">{error}</p>}
+      <button className="btn btn-primary" disabled={pending}>Ingresar</button>
+    </form>
+  </section>;
+}
+
 function App() {
   const [code, setCode] = useState(selectedWork);
-  const [opened, setOpened] = useState<string[]>([]);
+  const [user, setUser] = useState<User | null>();
+  const [sessionError, setSessionError] = useState("");
   useEffect(() => {
     const update = () => setCode(selectedWork());
     addEventListener("hashchange", update);
     return () => removeEventListener("hashchange", update);
   }, []);
-  // Los trabajos abiertos siguen montados para conservar su conversación.
-  if (code && !opened.includes(code)) setOpened([...opened, code]);
+  useEffect(() => {
+    fetch("/api/session").then((response) => {
+      if (!response.ok) throw new Error();
+      return response.json();
+    }).then((session) => setUser(session.user))
+      .catch(() => setSessionError("No se pudo consultar la sesión."));
+  }, []);
+
+  async function signOut() {
+    setSessionError("");
+    try {
+      await post("/api/session/logout", {});
+      setUser(null);
+    } catch {
+      setSessionError("No se pudo cerrar la sesión.");
+    }
+  }
+
   return (
     <main className="app">
-      <Brand open={!!code} />
-      {!code && <Home />}
-      {opened.map((item) => <Workspace key={item} code={item} active={item === code} />)}
+      <Brand open={!!code && !!user} user={user} onLogout={signOut} />
+      {sessionError && <p className="session-error error" role="alert">{sessionError}</p>}
+      {user === null && <SignIn onLogin={setUser} />}
+      {user && (code
+        ? <Workspace key={`${user.username}/${code}`} code={code} user={user} onSessionEnded={() => setUser(null)} />
+        : <Home />)}
     </main>
   );
 }

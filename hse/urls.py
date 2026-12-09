@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import re
@@ -6,7 +7,7 @@ from mimetypes import guess_type
 from asgiref.sync import sync_to_async
 from django.contrib import admin
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Prefetch
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.urls import path
@@ -16,13 +17,15 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
+from .accounts import ats_access, end_session, session
 from .agent import ChatBusy
 from .demo import WORK_CODE
-from .models import AtsVersion, ChangeProposal, Observation, Review, Verification, Work
+from .models import AtsRole, AtsVersion, ChangeProposal, ChatTurn, Observation, Review, Verification, Work
 from .settings import ROOT
 
 logger = logging.getLogger(__name__)
 chat = None
+turn_lock = asyncio.Lock()
 source_fields = ("code", "title", "revision", "text")
 verification_fields = ("id", "step_id", "site", "question", "state", "checked_by", "checked_at", "evidence")
 source_pattern = re.compile(r"\[(F-[A-Z0-9-]+)\]")
@@ -122,12 +125,34 @@ def review_detail(review, work):
     changes = list(review.proposals.order_by("pk"))
     return {
         "id": review.pk, "version": review.base.number, "reason": changes[0].reason,
+        **decision_detail(changes[0]),
         "site": review.observation.site, "previous_site": work.site,
         "changes": [{
             "step": change.step_id, "title": titles.get(change.step_id, change.step_id),
             "before": change.before, "after": change.after, "quote": change.quote,
         } for change in changes],
     }
+
+
+def decision_detail(change):
+    return {"decision": change.decision, "decided_by": change.decided_by,
+            "result_version": change.result.number if change.result_id else None}
+
+
+def chat_history(work):
+    proposals = ChangeProposal.objects.select_related("result").order_by("pk")
+    turns = work.chat_turns.select_related("author", "review").prefetch_related(
+        Prefetch("review__proposals", queryset=proposals),
+    ).order_by("pk")
+    history = []
+    for turn in turns:
+        reply = turn.reply
+        if turn.review_id:
+            change = next(iter(turn.review.proposals.all()))
+            reply = {**reply, "proposal": {**reply["proposal"], **decision_detail(change)}}
+        history.append({"id": turn.pk, "author": turn.author.get_username(), "role": turn.role,
+                        "message": turn.message, "reply": reply})
+    return history
 
 
 def overall_state(states):
@@ -154,6 +179,7 @@ def selected_revision(request, code):
 
 @never_cache
 @require_GET
+@ats_access()
 def work_list(request):
     works = []
     for work in Work.objects.order_by("code"):
@@ -169,6 +195,8 @@ def work_list(request):
 
 @never_cache
 @require_GET
+@ats_access()
+@transaction.atomic
 def work_detail(request, code):
     work = get_object_or_404(Work, pk=code)
     version = selected_revision(request, code)
@@ -180,6 +208,7 @@ def work_detail(request, code):
     checked_site = next((check["site"] for check in checks if check["site"]), None)
     return JsonResponse({
         "ats_reference": reference_detail(version),
+        "chat": [] if history else chat_history(work),
         "pending_proposals": [
             review_detail(review, work) for review in pending
         ],
@@ -200,10 +229,14 @@ def work_detail(request, code):
 
 @sync_to_async
 @transaction.atomic
-def save_review(work, version, data, message):
+def save_review(turn, work, version, data, reply):
+    # La decisión sobre otra propuesta pudo avanzar el ATS durante la consulta ACP.
+    Work.objects.filter(pk=work.pk).update(site=F("site"))
+    if AtsVersion.objects.filter(work=work, number__gt=version.number).exists():
+        return None
     observation = Observation.objects.create(
         work=work, kind=Observation.Kind.REPORTED, site=data["site"],
-        description=message, origin="Chat de la cuadrilla", observed_at=timezone.now(),
+        description=turn.message, origin=turn.author.get_username(), observed_at=timezone.now(),
     )
     review = Review.objects.create(base=version, observation=observation, agent="ACP")
     notes = {note["id"]: note["description"] for note in version.steps}
@@ -212,7 +245,10 @@ def save_review(work, version, data, message):
             review=review, step_id=change["step"], before=notes.get(change["step"], ""), after=change["after"],
             reason=data["reason"], quote=change["quote"], question=change["check"], cited_evidence=[],
         )
-    return review_detail(review, work)
+    turn.review = review
+    turn.reply = {**reply, "proposal": review_detail(review, work)}
+    turn.save(update_fields=["review", "reply"])
+    return turn.reply
 
 
 def parse_changes(raw, version, current_site, message):
@@ -247,6 +283,7 @@ def parse_changes(raw, version, current_site, message):
 
 
 @require_POST
+@ats_access(AtsRole.RESPONSIBLE)
 def decide(request, code):
     try:
         payload = json.loads(request.body)
@@ -290,7 +327,7 @@ def decide(request, code):
                 steps=[note for note in base.steps if note["id"] not in changes] + [
                     {"id": step, "description": text} for step, text in texts.items()
                 ],
-                recorded_by="Supervisor de la demo",
+                recorded_by=request.ats_account["username"],
             )
             for check in base.verifications.exclude(step_id__in=changes):
                 check.pk, check.version = None, result
@@ -303,26 +340,25 @@ def decide(request, code):
                 Verification.objects.create(version=result, step_id=step, site=site, question=change.question)
             Work.objects.filter(pk=code).update(site=site)
         review.proposals.update(
-            decision=decision, decided_by="Supervisor de la demo", decided_at=timezone.now(), result=result,
+            decision=decision, decided_by=request.ats_account["username"], decided_at=timezone.now(), result=result,
         )
     return JsonResponse({"decision": decision, "version": result.number if result else None})
 
 
 @require_POST
+@ats_access(AtsRole.FIELD)
 def record_verification(request, code, pk):
     try:
         payload = json.loads(request.body)
-        state, author, note = payload["state"], payload["checked_by"], payload.get("evidence", "")
+        state, note = payload["state"], payload.get("evidence", "")
         if state not in (Verification.State.VERIFIED, Verification.State.FAILED):
-            raise ValueError
-        if not isinstance(author, str) or not 1 <= len(author.strip()) <= 120:
             raise ValueError
         if not isinstance(note, str) or len(note.strip()) > 2000:
             raise ValueError
         if state == Verification.State.FAILED and not note.strip():
             return JsonResponse({"error": "Contá qué encontraron para registrar un desvío."}, status=400)
     except (AttributeError, KeyError, TypeError, ValueError):
-        return JsonResponse({"error": "Ingresá un resultado, quién lo registró y una nota de hasta 2000 caracteres."}, status=400)
+        return JsonResponse({"error": "Ingresá un resultado y una nota de hasta 2000 caracteres."}, status=400)
 
     with transaction.atomic():
         # Serialize result entry with changes to the current revision.
@@ -331,7 +367,7 @@ def record_verification(request, code, pk):
         check = get_object_or_404(
             Verification.objects.select_related("version"), pk=pk, version__work_id=code,
         )
-        result = (state, author.strip(), note.strip())
+        result = (state, request.ats_account["username"], note.strip())
         if check.state != Verification.State.PENDING:
             if (check.state, check.checked_by, check.evidence) == result:
                 return JsonResponse({"state": check.state})
@@ -346,6 +382,7 @@ def record_verification(request, code, pk):
 
 @never_cache
 @require_GET
+@ats_access()
 def ats_reference(request):
     reference = reference_detail(selected_revision(request, WORK_CODE))
     if reference is None:
@@ -354,6 +391,7 @@ def ats_reference(request):
 
 
 @require_POST
+@ats_access()
 async def conversation(request):
     try:
         payload = json.loads(request.body)
@@ -370,15 +408,42 @@ async def conversation(request):
     work = await Work.objects.filter(pk=work_code).afirst()
     if work is None:
         return JsonResponse({"error": "Ese trabajo no está cargado."}, status=503)
-    version = await work.versions.select_related("reference").order_by("-number").afirst()
+    turn = await ChatTurn.objects.acreate(
+        work=work, author=request.user, role=request.ats_account["role"], message=message.strip(),
+    )
+    try:
+        async with turn_lock:
+            reply, status = await answer_turn(turn, work)
+            if not reply.get("proposal"):
+                await ChatTurn.objects.filter(pk=turn.pk, reply__isnull=True).aupdate(reply=reply)
+    except asyncio.CancelledError:
+        await ChatTurn.objects.filter(pk=turn.pk, reply__isnull=True).aupdate(reply={"error": "Se interrumpió este turno."})
+        raise
+    except Exception:
+        logger.exception("No se pudo completar el turno de chat")
+        reply, status = {"error": "No se pudo completar el turno."}, 500
+        await ChatTurn.objects.filter(pk=turn.pk, reply__isnull=True).aupdate(reply=reply)
+    return JsonResponse(reply, status=status)
+
+
+async def answer_turn(turn, work):
+    version = await work.versions.select_related("reference", "work").order_by("-number").afirst()
+    if version:
+        work = version.work
     notes = json.dumps(version.steps if version else [], ensure_ascii=False)
     sections = ats_sections(version)
     references = [source async for source in work.sources.values(*source_fields)]
+    can_report = turn.role == AtsRole.FIELD
+    role_instruction = (
+        "La persona en campo puede informar cambios y completar un reporte anterior."
+        if can_report else "El Responsable puede consultar el ATS. Si informa un cambio, pedí que lo reporte Operación en campo y no hagas una propuesta."
+    )
     prompt = (
         f"Asistís a una cuadrilla con el ATS simulado {work.code}. Respondé en español, breve y sin deliberar de más. "
+        f"Escribe {turn.author.get_username()} ({AtsRole(turn.role).label}). {role_instruction}\n"
         "El mensaje es uno de estos cuatro casos.\n"
-        "A) Avisan un cambio sin el dato necesario, como a qué punto los movieron: hacé una sola pregunta corta y nada más.\n"
-        "B) Confirman un cambio de lugar, equipo, personas, carga, clima u otra condición del trabajo, en este mensaje o "
+        "A) Operación en campo avisa un cambio sin el dato necesario, como a qué punto los movieron: hacé una sola pregunta corta.\n"
+        "B) Operación en campo confirma un cambio de lugar, equipo, personas, carga, clima u otra condición del trabajo, en este mensaje o "
         "completando el anterior: respondé solo con el bloque <propuesta>JSON</propuesta>. "
         f"Incluí solo las partes del ATS que hay que volver a comprobar por ese cambio, de 1 a {MAX_CHANGES}, empezando por la más "
         "importante. Usá el id de un paso o, si corresponde a todo el trabajo, el de una sección. "
@@ -392,50 +457,56 @@ async def conversation(request):
         "dice el ATS y sin indicaciones propias. Si no lo dice o está sin completar, aclaralo. Agregá una sola marca [ATS:id] de la "
         "parte más específica y una o más frases textuales de esa parte, cada una en <cita>…</cita>.\n"
         "D) Es administrativo o ajeno al trabajo: aclaralo en una frase, sin marca, citas ni propuesta.\n"
-        "Nunca des por guardado un cambio: lo acepta el supervisor, y las verificaciones las hace la cuadrilla. "
+        "Nunca des por guardado un cambio. El Responsable decide y Operación en campo verifica. "
         "No uses herramientas: todo lo necesario está acá.\n\n"
         f"Partes del ATS (id: título): {json.dumps(sections, ensure_ascii=False)}\n"
         f"Trabajo: {work.task}. Lugar actual: {work.site or 'sin definir'}. Notas vigentes: {notes}\n\n"
-        f"ATS:\n{ats_prompt(version)}\n\nMensaje de la cuadrilla:\n{message.strip()}"
+        f"ATS:\n{ats_prompt(version)}\n\nMensaje de la cuadrilla:\n{turn.message}"
     )
     try:
         text = await chat.ask(prompt, work.code)
     except ChatBusy:
-        return JsonResponse({"error": "Ya hay una consulta en curso."}, status=409)
+        return {"error": "Ya hay una consulta en curso."}, 409
     except TimeoutError:
-        return JsonResponse({"error": "Se agotó el tiempo de respuesta del agente."}, status=504)
+        return {"error": "Se agotó el tiempo de respuesta del agente."}, 504
     except Exception:
         logger.exception("Falló el turno ACP")
-        return JsonResponse({"error": "El agente ACP no pudo completar el turno."}, status=502)
+        return {"error": "El agente ACP no pudo completar el turno."}, 502
     text, marker, raw_proposal = text.partition("<propuesta>")
     target = next((value for value in ats_target_pattern.findall(text) if value in sections), None)
     quotes = quote_pattern.findall(text)
     text = quote_pattern.sub("", ats_target_pattern.sub("", text))
     cited = set(source_pattern.findall(text))
     allowed = {source["code"]: source for source in references}
-    proposal = None
     if cited - allowed.keys():
-        return JsonResponse({"error": "La respuesta citó una fuente ajena al caso. Volvé a consultar."}, status=422)
+        return {"error": "La respuesta citó una fuente ajena al caso. Volvé a consultar."}, 422
+    if marker and not can_report:
+        return {"text": "Pedile a Operación en campo que reporte el cambio en este chat."}, 200
+    data = None
     if marker:
         try:
             raw, closing, trailing = raw_proposal.partition("</propuesta>")
-            if not closing or trailing.strip():
+            if version is None or not closing or trailing.strip():
                 raise ValueError
-            data = parse_changes(raw, version, work.site, message)
+            data = parse_changes(raw, version, work.site, turn.message)
         except (AttributeError, KeyError, TypeError, ValueError):
             logger.warning("Propuesta inválida del agente: %s", raw_proposal)
-            return JsonResponse({"error": "El agente devolvió una propuesta inválida. Volvé a consultar."}, status=422)
-        proposal = await save_review(work, version, data, message.strip())
+            return {"error": "El agente devolvió una propuesta inválida. Volvé a consultar."}, 422
         count = len(data["changes"])
         text = "Cambia 1 parte del ATS. ¿La actualizo así?" if count == 1 else f"Cambian {count} partes del ATS. ¿Las actualizo así?"
     sources = [{field: ref[field] for field in source_fields} for ref in references if ref["code"] in cited]
     # La interfaz muestra las fuentes por su nombre.
     text = re.sub(r"[ \t]*" + source_pattern.pattern, "", text)
-    return JsonResponse({
-        "text": text.strip() or "Esto dice el ATS:", "sources": sources, "proposal": proposal,
-        "ats_target": proposal["changes"][0]["step"] if proposal else target,
-        "ats_excerpt": None if proposal else quoted_excerpt(version, target, quotes),
-    })
+    reply = {
+        "text": text.strip() or "Esto dice el ATS:", "sources": sources, "proposal": None,
+        "ats_target": data["changes"][0]["step"] if data else target,
+        "ats_excerpt": None if data else quoted_excerpt(version, target, quotes),
+    }
+    if data:
+        reply = await save_review(turn, work, version, data, reply)
+        if reply is None:
+            return {"error": "El ATS cambió durante la consulta. Volvé a reportar el cambio."}, 409
+    return reply, 200
 
 
 urlpatterns = [
@@ -443,6 +514,8 @@ urlpatterns = [
     path("app.js", lambda request: asset("app.js")),
     path("app.css", lambda request: asset("app.css")),
     path("admin/", admin.site.urls),
+    path("api/session", session),
+    path("api/session/logout", end_session),
     path("api/works", work_list),
     path("api/work/<slug:code>", work_detail),
     path("api/chat", conversation),

@@ -1,4 +1,6 @@
 export type Source = { code: string; title: string; revision: string; text: string };
+export const roleLabels = { responsable: "Responsable", campo: "Responsable de operación en campo" };
+export type User = { username: string; role: keyof typeof roleLabels };
 
 export type Change = { step: string; title: string; before: string; after: string; quote: string };
 
@@ -10,6 +12,26 @@ export type Proposal = {
   site: string;
   previous_site: string;
   changes: Change[];
+  decision: "pending" | "accepted" | "edited" | "rejected";
+  decided_by: string;
+  result_version: number | null;
+};
+
+type Reply = {
+  text?: string;
+  error?: string;
+  proposal?: Proposal | null;
+  sources?: Source[];
+  ats_target?: string | null;
+  ats_excerpt?: { title: string; markdown: string } | null;
+};
+
+export type ChatTurn = {
+  id: number;
+  author: string;
+  role: User["role"];
+  message: string;
+  reply: Reply | null;
 };
 
 export type Verification = {
@@ -36,6 +58,7 @@ export type Work = {
   verifications: Verification[];
   sources: Source[];
   pending_proposals: Proposal[];
+  chat: ChatTurn[];
   ats_reference: AtsReference | null;
 };
 

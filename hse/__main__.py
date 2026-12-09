@@ -110,8 +110,10 @@ def main():
     app = ASGIStaticFilesHandler(get_asgi_application())
     call_command("migrate", interactive=False, verbosity=0)
     from .demo import seed
+    from .models import ChatTurn
 
     seed(INDEX)
+    ChatTurn.objects.filter(reply__isnull=True).update(reply={"error": "El servidor se reinició durante este turno."})
     try:
         asyncio.run(launch(app, [os.path.abspath(executable), *args.agent[1:]], args.port, not args.no_browser))
     except (RuntimeError, OSError, TimeoutError) as error:

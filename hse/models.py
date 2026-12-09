@@ -1,4 +1,10 @@
+from django.conf import settings
 from django.db import models
+
+
+class AtsRole(models.TextChoices):
+    RESPONSIBLE = "responsable", "Responsable"
+    FIELD = "campo", "Responsable de operación en campo"
 
 
 class Work(models.Model):
@@ -68,6 +74,15 @@ class Review(models.Model):
     observation = models.ForeignKey(Observation, null=True, blank=True, on_delete=models.PROTECT)
     agent = models.CharField(max_length=120)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class ChatTurn(models.Model):
+    work = models.ForeignKey(Work, related_name="chat_turns", on_delete=models.PROTECT)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    role = models.CharField(max_length=20, choices=AtsRole.choices)
+    message = models.TextField()
+    reply = models.JSONField(null=True)
+    review = models.OneToOneField(Review, null=True, on_delete=models.PROTECT)
 
 
 class ChangeProposal(models.Model):
