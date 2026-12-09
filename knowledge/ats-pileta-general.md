@@ -12,16 +12,18 @@ review_notes: []
 
 **Carga, transporte y descarga de pileta de lodo vacía de 70 m³ con malacate**
 
-| **Datos de la operación** | **Identificación**                                                                                  |
-|---------------------------|-----------------------------------------------------------------------------------------------------|
-| Empresa / servicio        | Cliente: \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_               |
-| Yacimiento / sitio        | Yacimiento: \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_ Pozo / sitio: \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_ |
-| Chofer operador           | Nombre y apellido: \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_ DNI: \_\_\_\_\_\_\_\_\_\_\_\_\_\_ |
-| Unidades                  | Dominio tractor: \_\_\_\_\_\_\_\_\_\_\_\_\_\_ Dominio semi: \_\_\_\_\_\_\_\_\_\_\_\_\_\_            |
-| Fecha / horario           | Ejecución: \_\_\_\_/\_\_\_\_/\_\_\_\_\_\_ Inicio: \_\_\_\_\_\_ Fin: \_\_\_\_\_\_                    |
-| Origen / destino          | Origen: \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_ Destino: \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_          |
-| Documentos                | IPCR-G-02 Permiso N°: \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_                                 |
-| Responsables              | Maniobra: \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_ Señalero: \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_       |
+**Datos ficticios de la demostración.**
+
+| **Datos de la operación** | **Identificación** |
+|---------------------------|--------------------|
+| Empresa / servicio | Transportes Meseta Demo · Servicio SRV-DEMO-014 · Cliente: Operadora Horizonte Demo |
+| Yacimiento / sitio | Yacimiento Meseta Clara · Sitio MC-12 |
+| Chofer operador | Bruno Aldunate · DNI ficticio DEMO-001 |
+| Unidades | Dominio simulado del tractor: TR-DEMO-04 · Dominio simulado del semirremolque: SR-DEMO-07 |
+| Fecha / horario | Ejecución programada: 09/12/2026 · Inicio: 08:00 · Fin: 12:00 |
+| Origen / destino | Origen previsto: Patio MC-12 · Destino previsto: D-01 (Plataforma Este) |
+| Documentos | IPCR-G-02 · Permiso de referencia PT-DEMO-014 |
+| Responsables | Maniobra: Mauro Roldán · Señalera: Lucía Montes |
 
 # Condiciones previas
 
@@ -71,45 +73,14 @@ Detener ante ingreso de personas a la exclusión, pérdida de comunicación, cab
 
 # Datos técnicos y recursos
 
-<table>
-<colgroup>
-<col style="width: 22%" />
-<col style="width: 77%" />
-</colgroup>
-<thead>
-<tr class="header">
-<th><strong>Dato</strong></th>
-<th><strong>Registro en sitio</strong></th>
-</tr>
-</thead>
-<tbody>
-<tr class="odd">
-<td>Carga</td>
-<td>ID: __________ Tara: ______ kg Fuente: __________________</td>
-</tr>
-<tr class="even">
-<td>Dimensiones</td>
-<td>Largo: ____ m Ancho: ____ m Alto: ____ m Gálibo cargado: ____ m</td>
-</tr>
-<tr class="odd">
-<td>Malacate</td>
-<td>Marca/modelo/ID: __________ Capacidad por capa: __________</td>
-</tr>
-<tr class="even">
-<td>Verificación de maniobra</td>
-<td>Tiro requerido / retención: __________ Responsable: __________</td>
-</tr>
-<tr class="odd">
-<td>Accesorios y amarres</td>
-<td>IDs / capacidades / cantidad / inspección: ____________________</td>
-</tr>
-<tr class="even">
-<td>Viento / exclusión</td>
-<td>Límite y fuente: __________ Medición/ráfagas: __________<br />
-Límites del área / posición de mando y señalero: ______________</td>
-</tr>
-</tbody>
-</table>
+| **Dato** | **Registro** |
+|----------|--------------|
+| Carga | Pileta PL-DEMO-70 · Tara nominal: 6.200 kg · Fuente: ficha técnica ficticia FT-DEMO-70 |
+| Dimensiones | Largo: 10 m · Ancho: 3,5 m · Alto: 2 m · Gálibo cargado: pendiente de medición |
+| Malacate | Equipo previsto: ML-DEMO-03 (modelo ficticio Meseta M3) · Capacidad por capa: pendiente de confirmar con su ficha |
+| Verificación de maniobra | Responsable: Mauro Roldán · Tiro requerido y retención: pendientes de verificar |
+| Accesorios y amarres | Juego previsto: AA-DEMO-04 · Capacidades, cantidad e inspección: pendientes de verificar |
+| Viento / exclusión | Límite y fuente: pendientes de validar · Ráfagas: pendientes de medir · Área de exclusión y posiciones: a definir en sitio |
 
 EPP: casco, lentes, calzado de seguridad, ropa de trabajo/ignífuga según sector y alta visibilidad. Guantes mecánicos para accesorios detenidos; protección auditiva según exposición y EPP químico según FDS cuando corresponda.
 
@@ -119,18 +90,19 @@ Recursos: conos/barreras, calzas, radio, accesorios de tiro y amarre compatibles
 
 Parar y asegurar el equipo si es seguro, aislar el área y activar el rol del sitio. Informar ubicación, evento y personas afectadas al cliente / la operadora. No intervenir sobre carga/cable con energía acumulada ni intentar rescates sin medios y personal capacitado. Ante gases, retirarse por la ruta segura definida.
 
-Canal / teléfono: \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_ Contacto: \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_  
-Punto de encuentro: \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_ Asistencia en ruta: \_\_\_\_\_\_\_\_\_\_\_\_\_\_
+Canal / teléfono: radio 4 (simulado), interno DEMO-101 · Contacto: Guardia de Operadora Horizonte Demo
+
+Punto de encuentro: acceso al Patio MC-12 · Asistencia en ruta: Transportes Meseta Demo, interno DEMO-102
 
 # Participantes y validación
 
-| **Nombre y apellido**                            | **DNI / cargo**                             | **Firma** |
-|--------------------------------------------------|---------------------------------------------|-----------|
-| \_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_\_ | DNI: \_\_\_\_\_\_\_\_\_\_ / Chofer operador |           |
-|                                                  | Señalero                                    |           |
-|                                                  | Responsable de maniobra                 |           |
-|                                                  | Responsable del cliente / operadora         |           |
-|                                                  | Seguridad e Higiene                         |           |
+| **Nombre y apellido** | **DNI / cargo** | **Firma** |
+|-----------------------|-----------------|-----------|
+| Bruno Aldunate | DEMO-001 / Chofer operador | Pendiente |
+| Lucía Montes | DEMO-002 / Señalera | Pendiente |
+| Mauro Roldán | DEMO-003 / Responsable de maniobra | Pendiente |
+| Vera Cárdenas | DEMO-004 / Responsable de la operadora | Pendiente |
+| Irene Salvatierra | DEMO-005 / Seguridad e Higiene | Pendiente |
 
 Con la firma, los participantes registran la revisión de la secuencia, los peligros y las medidas acordadas para las condiciones del sitio.
 

@@ -1,16 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { ListenButton } from "./voice";
 import { createRoot } from "react-dom/client";
-import { AssistantRuntimeProvider, useAuiState, useLocalRuntime, type ChatModelAdapter } from "@assistant-ui/react";
+import { AssistantRuntimeProvider, useAuiState, useExternalStoreRuntime, type ThreadMessageLike } from "@assistant-ui/react";
 import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
 import { PendingActivity } from "./activity_view";
-import { post, sourceBody, type Proposal, type Source, type Work } from "./api";
+import { post, roleLabels, sourceBody, type Proposal, type Source, type User, type Work } from "./api";
 import { Brand } from "./brand";
 import { AtsDocument, AtsExcerpt } from "./ats-document";
 import { Home, RevisionBadge } from "./home";
 import { Thread } from "./components/assistant-ui/thread";
+import { OperationChecklist, OperationComments } from "./operation";
 import { ProposalCard, SourceLinks, type OpenSource } from "./proposal-card";
 import { remarkTables } from "./remark-tables";
-import { StateTag, VerificationResult, VerificationStub } from "./verification";
+import { StateTag, VerificationResult } from "./verification";
 import "./style.css";
 
 const NoPart = () => null;
@@ -22,10 +24,11 @@ function TextPart() {
   />;
 }
 
-function MessageExtras({ code, work, onSave, onNavigate, onOpenSource }: {
+function MessageExtras({ code, work, role, onSave, onNavigate, onOpenSource }: {
   code: string;
   work?: Work;
-  onSave: (revision?: number) => void;
+  role: User["role"];
+  onSave: (revision?: number, step?: string) => void;
   onNavigate: (target: string) => void;
   onOpenSource: OpenSource;
 }) {
@@ -33,9 +36,21 @@ function MessageExtras({ code, work, onSave, onNavigate, onOpenSource }: {
   const target = useAuiState((s) => s.message.metadata?.custom?.atsTarget) as string | undefined;
   const sources = useAuiState((s) => s.message.metadata?.custom?.sources) as Source[] | undefined;
   const excerpt = useAuiState((s) => s.message.metadata?.custom?.atsExcerpt) as { title: string; markdown: string } | undefined;
+  const started = useAuiState((s) => s.message.metadata?.custom?.operationStarted);
+  const closing = useAuiState((s) => s.message.metadata?.custom?.operationClosing);
+  const operation = work?.operation;
+  if (operation && operation.id === started) {
+    return <OperationChecklist operation={operation} code={code} canVerify={role === "campo"}
+      onSave={onSave} onNavigate={onNavigate} />;
+  }
+  if (role === "campo" && operation?.phase === "comments" && operation.id === closing) {
+    return <OperationComments operation={operation} code={code} onSave={onSave} />;
+  }
   if (proposal) {
-    return <ProposalCard proposal={proposal} workCode={code} work={work} onSave={onSave}
-      onShowAts={() => onNavigate("paso-9")} onOpenSource={onOpenSource} />;
+    return <>
+      <ProposalCard proposal={proposal} workCode={code} work={work} role={role} onSave={onSave} onShowAts={onNavigate} />
+      {sources && <SourceLinks sources={sources} onOpen={onOpenSource} />}
+    </>;
   }
   const title = target && work?.ats_reference?.targets[target];
   if (!title && !sources?.length) return null;
@@ -48,39 +63,33 @@ function MessageExtras({ code, work, onSave, onNavigate, onOpenSource }: {
   );
 }
 
-function SourceDocument({ source, quote, onClose }: { source: Source; quote?: string; onClose: () => void }) {
+function SourceDocument({ source, onClose }: { source: Source; onClose: () => void }) {
   const close = useRef<HTMLButtonElement>(null);
   useEffect(() => close.current?.focus(), [source]);
-  const text = sourceBody(source);
-  const start = quote ? text.indexOf(quote) : -1;
   return (
     <section className="panel source-document" aria-label="Documento de la fuente">
       <header>
-        <div><h2>{source.title}</h2><p className="muted">Documento de demostración, revisión {source.revision}</p></div>
+        <div><h2>{source.title}</h2><p className="muted">Fuente de demostración · {source.revision}</p></div>
         <button ref={close} className="btn" type="button" onClick={onClose}>Volver al ATS</button>
       </header>
-      <p>{quote && start >= 0
-        ? <>{text.slice(0, start)}<mark>{quote}</mark>{text.slice(start + quote.length)}</>
-        : text}</p>
+      <p>{sourceBody(source)}</p>
     </section>
   );
 }
 
-function Workspace({ code, active }: { code: string; active: boolean }) {
+function Workspace({ code, user, onSessionEnded }: { code: string; user: User; onSessionEnded: () => void }) {
   const root = useRef<HTMLDivElement>(null);
   const [work, setWork] = useState<Work>();
   const [workError, setWorkError] = useState("");
   const [chatError, setChatError] = useState("");
   const [waiting, setWaiting] = useState(false);
-  const [chatProposals, setChatProposals] = useState<number[]>([]);
   const [target, setTarget] = useState<{ id: string; focus?: boolean; instant?: boolean; plain?: boolean }>();
-  const [document_, setDocument] = useState<{ source: Source; quote?: string }>();
-  const [leadingProposal, setLeadingProposal] = useState<Proposal>();
-  const [ticketRevision, setTicketRevision] = useState<number>();
+  const [document_, setDocument] = useState<Source>();
+  const requested = useRef(0);
   const loaded = work !== undefined;
 
   useEffect(() => {
-    if (!active || !loaded || !target || document_) return;
+    if (!loaded || !target || document_) return;
     const element = root.current?.querySelector(`#ats-${CSS.escape(target.id)}`) as HTMLElement | null;
     const calm = target.instant || matchMedia("(prefers-reduced-motion: reduce)").matches;
     // En pantallas angostas el ATS queda arriba del chat: solo se va hasta ahí a pedido.
@@ -92,30 +101,43 @@ function Workspace({ code, active }: { code: string; active: boolean }) {
     panel.scrollTo({ top, behavior: calm ? "auto" : "smooth" });
     if (target.focus && !matchMedia("(min-width: 901px)").matches) panel.scrollIntoView({ block: "start" });
     if (target.focus) element.focus({ preventScroll: true });
-  }, [active, loaded, target, document_]);
+  }, [loaded, target, document_]);
 
   async function loadWork() {
+    const request = ++requested.current;
     try {
       const response = await fetch(`/api/work/${encodeURIComponent(code)}`);
+      if (request !== requested.current) return;
+      if (response.status === 401) return onSessionEnded();
       if (!response.ok) throw new Error();
       const result: Work = await response.json();
+      if (request !== requested.current) return;
       setWork(result);
       setWorkError("");
-      // Al abrir, el ATS arranca en los pasos. Si ya hubo un cambio, en el que cambió.
-      const changed = result.pending_proposals.length > 0 || (result.version?.number ?? 1) > 1;
-      setTarget((current) => current ?? { id: changed ? "paso-9" : "secuencia-de-carga", instant: true, plain: true });
+      // Al abrir, el ATS arranca en los pasos. Si hay algo abierto, en el paso que corresponde.
+      const open = result.pending_proposals[0]?.changes[0].step
+        ?? result.verifications.find((item) => item.state !== "verified")?.step_id;
+      const steps = Object.keys(result.ats_reference?.targets ?? {}).find((id) => id.startsWith("secuencia"));
+      const id = open ?? steps;
+      if (id) setTarget((current) => current ?? { id, instant: true, plain: true });
     } catch {
-      setWorkError("No se pudo cargar el trabajo de demostración.");
+      if (request === requested.current) setWorkError("No se pudo cargar el trabajo de demostración.");
     }
   }
 
-  useEffect(() => { loadWork(); }, []);
+  useEffect(() => {
+    loadWork();
+    const interval = setInterval(loadWork, 1500);
+    return () => {
+      clearInterval(interval);
+      requested.current++;
+    };
+  }, [code]);
 
-  function saved(revision?: number) {
-    if (revision) {
-      setTicketRevision(revision);
+  function saved(revision?: number, step?: string) {
+    if (revision && step) {
       setDocument(undefined);
-      setTarget({ id: "paso-9", plain: true });
+      setTarget({ id: step, plain: true });
     }
     loadWork();
   }
@@ -125,123 +147,129 @@ function Workspace({ code, active }: { code: string; active: boolean }) {
     setTarget({ id, focus: true });
   }
 
-  const adapter: ChatModelAdapter = {
-    async run({ messages, abortSignal }) {
-      const last = messages.at(-1);
-      const message = last?.content.map((part) => part.type === "text" ? part.text : "").join("");
-      setChatError("");
-      setWaiting(true);
-      try {
-        const result = await post("/api/chat", { work: code, message }, abortSignal);
-        if (result.ats_target) {
-          setDocument(undefined);
-          setTarget({ id: result.ats_target });
-        }
-        if (result.proposal) {
-          setChatProposals((ids) => [...ids, result.proposal.id]);
-          loadWork();
-        }
-        return {
-          content: [{ type: "text", text: result.text }],
-          metadata: { custom: { proposal: result.proposal, atsTarget: result.ats_target, atsExcerpt: result.ats_excerpt, sources: result.sources } },
-        };
-      } catch (error) {
-        if (!abortSignal.aborted) {
-          setChatError(error instanceof Error ? error.message : "El agente no respondió.");
-        }
-        throw error;
-      } finally {
-        setWaiting(false);
+  const messages = useMemo(() => (work?.chat ?? []).flatMap((turn) => {
+    const history: ThreadMessageLike[] = turn.message ? [{
+      id: `user-${turn.id}`, role: "user", content: turn.message,
+      metadata: { custom: { author: `${turn.author} · ${roleLabels[turn.role]}`, own: turn.author === user.username } },
+    }] : [];
+    if (turn.reply) {
+      const { text, error, proposal, ats_target, ats_excerpt, sources, operation_started, operation_closing } = turn.reply;
+      history.push({
+        id: `assistant-${turn.id}`, role: "assistant", content: text ?? error ?? "",
+        metadata: { custom: { author: error ? "Sistema" : undefined, proposal, atsTarget: ats_target, atsExcerpt: ats_excerpt, sources,
+          operationStarted: operation_started, operationClosing: operation_closing } },
+      });
+    }
+    return history;
+  }), [work?.chat, user.username]);
+
+  const busy = waiting || !!work?.chat.some((turn) => turn.reply === null);
+  async function sendChat(message: string, action?: "start_operation") {
+    setChatError("");
+    setWaiting(true);
+    try {
+      const result = await post("/api/chat", { work: code, message, action });
+      if (result.ats_target) {
+        setDocument(undefined);
+        setTarget({ id: result.ats_target });
       }
+    } catch (error) {
+      setChatError(error instanceof Error ? error.message : "El agente no respondió.");
+    } finally {
+      await loadWork();
+      setWaiting(false);
+    }
+  }
+
+  const runtime = useExternalStoreRuntime({
+    messages,
+    convertMessage: (message: ThreadMessageLike) => message,
+    isSendDisabled: busy || !work,
+    async onNew(draft) {
+      const message = draft.content.map((part) => part.type === "text" ? part.text : "").join("");
+      await sendChat(message);
     },
-  };
-  const runtime = useLocalRuntime(adapter);
+  });
 
-  const openSource: OpenSource = (source, quote) => setDocument({ source, quote });
   const reference = work?.ats_reference;
-  const consultOnly = !!work && !work.version?.steps.some((step) => step.id === "destino");
   const proposal = work?.pending_proposals[0];
-  const check = work?.verifications.find((item) => item.step_id === "destino");
-  const simulated = work?.observations.filter((item) => item.kind === "simulated").map((item) => item.description).join(" ");
-  const tag = check && <StateTag state={check.state} />;
-  const changed = (work?.version?.number ?? 1) > 1;
+  const marked = useMemo(() => proposal?.changes.map((change) => change.step), [proposal?.id]);
+  const quotes = useMemo(() => proposal && Object.fromEntries(
+    proposal.changes.filter((change) => change.quote).map((change) => [change.step, change.quote]),
+  ), [proposal?.id]);
 
-  const details = work && (
-    <div className="step-details">
-      {proposal ? <>
-        <s>{proposal.before}</s>
-        <p className="after">{proposal.after}</p>
-      </> : check && check.state !== "pending" ? <>
-        <p className={`result ${check.state}`}>
-          Terreno y apoyos en {check.site}: {check.state === "verified" ? "sin desvíos" : "con desvío"}
-        </p>
-        <VerificationResult item={check} />
-      </> : (
-        <p className={changed ? "after" : "current"}>{work.version?.steps.find((step) => step.id === "destino")?.description}</p>
-      )}
-      {/* Después de un cambio, el resultado se registra desde el chat. */}
-      {check?.state === "pending" && !changed && !proposal && (
-        <VerificationStub key={check.id} item={check} workCode={work.code} onSave={loadWork} />
-      )}
-    </div>
-  );
+  // Lo que se agrega a cada paso del ATS: estado, nota vigente, cambio propuesto o resultado.
+  const steps = Object.fromEntries(Object.keys(reference?.targets ?? {}).map((id) => {
+    const check = work?.operation?.checks.find((item) => item.step_id === id)
+      ?? work?.verifications.find((item) => item.step_id === id);
+    const note = work?.version?.steps.find((item) => item.id === id)?.description;
+    const change = proposal?.changes.find((item) => item.step === id);
+    return [id, {
+      tag: check && <StateTag state={check.state} />,
+      details: (check || note || change) && (
+        <div className="step-details">
+          {change ? <>
+            {change.before && <s>{change.before}</s>}
+            <p className="after">{change.after}</p>
+          </> : check && check.state !== "pending" ? <>
+            <p className={`result ${check.state}`}>{check.question} {check.state === "verified" ? "Sin desvíos" : "Con desvío"}</p>
+            <VerificationResult item={check} />
+          </> : note && <p className="after">{note}</p>}
+        </div>
+      ),
+    }];
+  }));
 
-  // Lo que quedó abierto antes de recargar vuelve a aparecer en el chat.
-  const earlier = proposal && !chatProposals.includes(proposal.id) ? proposal : undefined;
-  useEffect(() => { if (earlier) setLeadingProposal(earlier); }, [earlier?.id]);
-  const leading = work && (leadingProposal
-    ? <ProposalCard key={leadingProposal.id} proposal={leadingProposal} workCode={code} work={work} onSave={saved}
-        onShowAts={() => navigate("paso-9")} onOpenSource={openSource} />
-    : changed && work.version?.number !== ticketRevision && check?.state === "pending"
-      && <VerificationStub key={check.id} item={check} workCode={work.code} onSave={loadWork} />);
+  const chatProposals = work?.chat.flatMap((turn) => turn.reply?.proposal ? [turn.reply.proposal] : []) ?? [];
+  const earlier = work?.pending_proposals.filter((item) => !chatProposals.some(({ id }) => id === item.id)) ?? [];
+  const leading = earlier.length > 0 && <div className="leading">
+    {earlier.map((item) => <ProposalCard key={item.id} proposal={item} workCode={code}
+      work={work} role={user.role} onSave={saved} onShowAts={navigate} />)}
+  </div>;
 
   return (
-    <div className="layout" ref={root} hidden={!active}>
+    <div className="layout" ref={root}>
       <div className="work">
         <header className="work-header">
           <div>
             <h1>{work?.task ?? "Revisión de ATS"}</h1>
             {work && <p>
               <RevisionBadge number={work.version?.number} />
-              {simulated}
             </p>}
           </div>
-          {work?.site && <p className="destination-status" role="status">Descarga <strong>{work.site}</strong> {tag}</p>}
+          {work && (work.site || work.state) && <p className="destination-status" role="status">
+            {work.site && <>Descarga <strong>{work.site}</strong></>} {work.state && <StateTag state={work.state} />}
+          </p>}
         </header>
-        {document_ && <SourceDocument {...document_} onClose={() => setDocument(undefined)} />}
-        <section className={`panel ats${proposal ? " has-proposal" : ""}${changed ? " has-change" : ""}`} aria-label="ATS completo" tabIndex={0} hidden={!!document_}>
+        {document_ && <SourceDocument source={document_} onClose={() => setDocument(undefined)} />}
+        <section className={`panel ats${proposal ? " has-proposal" : ""}`} aria-label="ATS completo" tabIndex={0} hidden={!!document_}>
           {workError && <p className="error" role="alert">{workError}</p>}
           {!work && !workError && <p role="status">Cargando trabajo…</p>}
           {work && (reference
-            ? <AtsDocument reference={reference} quote={proposal?.ats_quote}
-              selected={target && !target.plain ? target.id : undefined} tag={tag} details={details} />
-            : <>
-              <ol className="steps">{work.version?.steps.map((step, index) => (
-                <li key={step.id} id={step.id === "destino" ? "ats-paso-9" : undefined} tabIndex={-1}
-                  className={step.id === "destino" ? "destination" : ""}>
-                  <span className="step-number">{index + 1}</span>
-                  <div>
-                    <h4>{step.title}{step.id === "destino" && tag}</h4>
-                    {step.id === "destino" ? details : <p>{step.description}</p>}
-                  </div>
-                </li>
-              ))}</ol>
-              <p className="muted" role="status">Esta revisión todavía no tiene una copia del ATS de referencia.</p>
-            </>)}
+            ? <AtsDocument reference={reference} marked={marked} quotes={quotes} steps={steps}
+              selected={target && !target.plain ? target.id : undefined} />
+            : <p role="status">Esta revisión todavía no tiene una copia del ATS.</p>)}
         </section>
       </div>
       <section className="conversation panel" aria-label="Conversación">
         <AssistantRuntimeProvider runtime={runtime}>
           <Thread Text={TextPart} Reasoning={NoPart} ToolFallback={NoPart} ToolGroup={NoPart}
             permissions={null} attachments={null} addAttachment={null}
-            welcomeTitle={consultOnly ? "¿Qué querés saber de este trabajo?" : "¿Qué cambió en el trabajo?"}
-            welcomeText={consultOnly ? "Preguntá como se lo dirías a un compañero." : "Contalo como se lo dirías a un compañero."}
-            inputPlaceholder={consultOnly ? "Escribí tu pregunta…" : "Contá qué cambió o preguntá…"}
-            leading={leading && <div className="leading">{leading}</div>}
+            assistantName="Agente IA"
+            welcomeTitle="Conversación del ATS"
+            welcomeText={user.role === "campo" ? "Avisá el inicio de la operación, reportá cambios o consultá el ATS." : "Consultá el ATS y decidí sobre los cambios reportados."}
+            inputPlaceholder={user.role === "campo" ? "Contá qué cambió o preguntá…" : "Escribí un mensaje…"}
+            leading={leading}
+            contextControls={user.role === "campo" && work?.version && (!work.operation || work.operation.phase === "closed") &&
+              <button type="button" className="btn start-operation" disabled={busy}
+                onClick={() => sendChat("Iniciamos la operación.", "start_operation")}>Avisar inicio</button>}
             notices={chatError && <p className="error" role="alert">{chatError}</p>}
-            messageExtras={() => <MessageExtras code={code} work={work} onSave={saved}
-              onNavigate={navigate} onOpenSource={openSource} />}
-            composerNotice={waiting && <PendingActivity label="Consultando el ATS y las fuentes…" />}
+            messageExtras={() => <>
+              <ListenButton />
+              <MessageExtras code={code} work={work} role={user.role} onSave={saved}
+                onNavigate={navigate} onOpenSource={setDocument} />
+            </>}
+            composerNotice={busy && <PendingActivity label="El agente IA está consultando el ATS…" />}
           />
         </AssistantRuntimeProvider>
       </section>
@@ -252,21 +280,71 @@ function Workspace({ code, active }: { code: string; active: boolean }) {
 // El trabajo elegido va en la dirección (#W-01), así funcionan «atrás» y recargar.
 const selectedWork = () => location.hash.slice(1).match(/^[\w-]+$/)?.[0];
 
+function SignIn({ onLogin }: { onLogin: (user: User) => void }) {
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(event.currentTarget));
+    setPending(true);
+    setError("");
+    try {
+      const session = await post("/api/session", fields);
+      onLogin(session.user);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "No se pudo iniciar sesión.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <section className="panel sign-in">
+    <h1>Entrar al ATS</h1>
+    <form onSubmit={submit}>
+      <label>Usuario<input name="username" autoComplete="username" required /></label>
+      <label>Contraseña<input name="password" type="password" autoComplete="current-password" required /></label>
+      {error && <p role="alert" className="error">{error}</p>}
+      <button className="btn btn-primary" disabled={pending}>Ingresar</button>
+    </form>
+  </section>;
+}
+
 function App() {
   const [code, setCode] = useState(selectedWork);
-  const [opened, setOpened] = useState<string[]>([]);
+  const [user, setUser] = useState<User | null>();
+  const [sessionError, setSessionError] = useState("");
   useEffect(() => {
     const update = () => setCode(selectedWork());
     addEventListener("hashchange", update);
     return () => removeEventListener("hashchange", update);
   }, []);
-  // Los trabajos abiertos siguen montados para conservar su conversación.
-  if (code && !opened.includes(code)) setOpened([...opened, code]);
+  useEffect(() => {
+    fetch("/api/session").then((response) => {
+      if (!response.ok) throw new Error();
+      return response.json();
+    }).then((session) => setUser(session.user))
+      .catch(() => setSessionError("No se pudo consultar la sesión."));
+  }, []);
+
+  async function signOut() {
+    setSessionError("");
+    try {
+      await post("/api/session/logout", {});
+      setUser(null);
+    } catch {
+      setSessionError("No se pudo cerrar la sesión.");
+    }
+  }
+
   return (
     <main className="app">
-      <Brand open={!!code} />
-      {!code && <Home />}
-      {opened.map((item) => <Workspace key={item} code={item} active={item === code} />)}
+      <Brand open={!!code && !!user} user={user} onLogout={signOut} />
+      {sessionError && <p className="session-error error" role="alert">{sessionError}</p>}
+      {user === null && <SignIn onLogin={setUser} />}
+      {user && (code
+        ? <Workspace key={`${user.username}/${code}`} code={code} user={user} onSessionEnded={() => setUser(null)} />
+        : <Home />)}
     </main>
   );
 }

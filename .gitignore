@@ -10,6 +10,8 @@ __pycache__/
 !/knowledge/pileta.md
 !/knowledge/ats-pileta-general.md
 !/knowledge/ats-traileres.md
+!/knowledge/transpile/
+!/knowledge/fuentes-normativas-ar.md
 /data/
 /web/dist/
 /web/node_modules/

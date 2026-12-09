@@ -36,7 +36,9 @@ export function Home() {
             <RevisionBadge number={work.revision} />
             <h2>{work.task}</h2>
             <p>{work.scope}</p>
-            {work.site && <p className="destination-status">Descarga <strong>{work.site}</strong> {work.state && <StateTag state={work.state} />}</p>}
+            {(work.site || work.state) && <p className="destination-status">
+              {work.site && <>Descarga <strong>{work.site}</strong></>} {work.state && <StateTag state={work.state} />}
+            </p>}
             <span className="open" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7" /></svg></span>
           </a>
         </li>

@@ -1,16 +1,39 @@
 export type Source = { code: string; title: string; revision: string; text: string };
+export const roleLabels = { responsable: "Responsable", campo: "Responsable de operación en campo" };
+export type User = { username: string; role: keyof typeof roleLabels };
 
+export type Change = { step: string; title: string; before: string; after: string; quote: string };
+
+// Un cambio informado puede tocar varios pasos. Se decide todo junto.
 export type Proposal = {
   id: number;
   version: number;
-  title: string;
-  site: string;
-  previous_site: string | null;
-  before: string;
-  after: string;
   reason: string;
-  ats_quote: string | null;
-  sources: Source[];
+  site: string;
+  previous_site: string;
+  changes: Change[];
+  decision: "pending" | "accepted" | "edited" | "rejected";
+  decided_by: string;
+  result_version: number | null;
+};
+
+type Reply = {
+  text?: string;
+  error?: string;
+  proposal?: Proposal | null;
+  sources?: Source[];
+  ats_target?: string | null;
+  ats_excerpt?: { title: string; markdown: string } | null;
+  operation_started?: number;
+  operation_closing?: number;
+};
+
+export type ChatTurn = {
+  id: number;
+  author: string;
+  role: User["role"];
+  message: string;
+  reply: Reply | null;
 };
 
 export type Verification = {
@@ -24,18 +47,29 @@ export type Verification = {
   evidence: string;
 };
 
+export type Operation = {
+  id: number;
+  revision: number;
+  site: string;
+  started_by: string;
+  phase: "checking" | "comments" | "closed";
+  checks: (Verification & { title: string })[];
+};
+
 export type AtsReference = { markdown: string; targets: Record<string, string> };
 
 export type Work = {
   code: string;
   task: string;
   site: string;
+  state: Verification["state"] | null;
   scope: string;
-  version: { number: number; steps: { id: string; title: string; description: string }[] } | null;
-  observations: { kind: string; description: string }[];
+  version: { number: number; steps: { id: string; description: string }[] } | null;
   verifications: Verification[];
   sources: Source[];
   pending_proposals: Proposal[];
+  chat: ChatTurn[];
+  operation: Operation | null;
   ats_reference: AtsReference | null;
 };
 

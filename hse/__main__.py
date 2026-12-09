@@ -17,10 +17,10 @@ from django.core.asgi import get_asgi_application
 from django.core.management import call_command
 
 from .agent import AgentChat
+from .settings import LENS_INDEX as INDEX
 from .settings import LOCAL, ROOT
 
 LOOPBACK = "127.0.0.1"
-INDEX = ROOT / "knowledge" / "_build" / "lens" / "index.sqlite"
 
 
 def compile_knowledge():
@@ -62,27 +62,28 @@ async def lens_server():
 async def launch(app, command, port, open_browser):
     from . import urls
 
+    weather = urls.weather
+    base_url = f"http://{LOOPBACK}:{port}"
+    server = uvicorn.Server(uvicorn.Config(weather.mount(app), host=LOOPBACK, port=port, lifespan="off"))
     with tempfile.TemporaryDirectory(prefix="hse-acp-") as cwd:
-        async with lens_server() as lens_url:
-            agent = AgentChat(cwd, lens_url)
-            async with spawn_agent_process(agent, *command, cwd=cwd) as (connection, _):
-                await agent.connect(connection)
-                urls.chat = agent
-                server = uvicorn.Server(uvicorn.Config(
-                    app, host=LOOPBACK, port=port, lifespan="off",
-                ))
-                try:
+        async with lens_server() as lens_url, weather.server.session_manager.run():
+            running = asyncio.create_task(server.serve())
+            try:
+                while not server.started and not running.done():
+                    await asyncio.sleep(0.05)
+                if running.done():
+                    return
+                agent = AgentChat(cwd, lens_url, weather.connection(base_url))
+                async with spawn_agent_process(agent, *command, cwd=cwd) as (connection, _):
+                    await agent.connect(connection)
+                    urls.chat = agent
                     if open_browser:
-                        running = asyncio.create_task(server.serve())
-                        while not server.started and not running.done():
-                            await asyncio.sleep(0.05)
-                        if server.started:
-                            await asyncio.to_thread(webbrowser.open, f"http://{LOOPBACK}:{port}/")
-                        await running
-                    else:
-                        await server.serve()
-                finally:
-                    urls.chat = None
+                        await asyncio.to_thread(webbrowser.open, base_url)
+                    await running
+            finally:
+                urls.chat = None
+                server.should_exit = True
+                await running
 
 
 def main():
@@ -110,8 +111,10 @@ def main():
     app = ASGIStaticFilesHandler(get_asgi_application())
     call_command("migrate", interactive=False, verbosity=0)
     from .demo import seed
+    from .models import ChatTurn
 
     seed(INDEX)
+    ChatTurn.objects.filter(reply__isnull=True).update(reply={"error": "El servidor se reinició durante este turno."})
     try:
         asyncio.run(launch(app, [os.path.abspath(executable), *args.agent[1:]], args.port, not args.no_browser))
     except (RuntimeError, OSError, TimeoutError) as error:

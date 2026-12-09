@@ -4,6 +4,7 @@ from secrets import token_urlsafe
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCAL = ROOT / ".local"
+LENS_INDEX = ROOT / "knowledge" / "_build" / "lens" / "index.sqlite"
 SECRET_KEY = os.environ.get("HSE_SECRET_KEY") or token_urlsafe(32)
 ALLOWED_HOSTS = ["localhost", "127.0.0.1", "testserver"]
 ROOT_URLCONF = "hse.urls"

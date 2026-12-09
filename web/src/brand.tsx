@@ -1,6 +1,7 @@
+import { roleLabels, type User } from "./api";
 import logo from "./logo.svg";
 
-export function Brand({ open }: { open: boolean }) {
+export function Brand({ open, user, onLogout }: { open: boolean; user?: User | null; onLogout: () => void }) {
   return (
     <header className="brand">
       {/* Amanecer sobre la barda. */}
@@ -14,7 +15,11 @@ export function Brand({ open }: { open: boolean }) {
       </svg>
       <img src={logo} alt="" />
       <p><strong>ATS Aumentado</strong><span>Análisis de trabajo seguro asistido por IA</span></p>
-      {open && <a className="btn" href="#">Elegir otro ATS</a>}
+      {user && <div className="brand-tools">
+        <div className="identity"><b>{user.username}</b><small>{roleLabels[user.role]}</small></div>
+        {open && <a className="btn" href="#">Elegir otro ATS</a>}
+        <button className="btn" type="button" onClick={onLogout}>Salir</button>
+      </div>}
     </header>
   );
 }

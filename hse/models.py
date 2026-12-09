@@ -1,4 +1,10 @@
+from django.conf import settings
 from django.db import models
+
+
+class AtsRole(models.TextChoices):
+    RESPONSIBLE = "responsable", "Responsable"
+    FIELD = "campo", "Responsable de operación en campo"
 
 
 class Work(models.Model):
@@ -70,6 +76,15 @@ class Review(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 
+class ChatTurn(models.Model):
+    work = models.ForeignKey(Work, related_name="chat_turns", on_delete=models.PROTECT)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    role = models.CharField(max_length=20, choices=AtsRole.choices)
+    message = models.TextField()
+    reply = models.JSONField(null=True)
+    review = models.OneToOneField(Review, null=True, on_delete=models.PROTECT)
+
+
 class ChangeProposal(models.Model):
     class Decision(models.TextChoices):
         PENDING = "pending", "Pendiente"
@@ -82,6 +97,9 @@ class ChangeProposal(models.Model):
     before = models.TextField(blank=True)
     after = models.TextField()
     reason = models.TextField()
+    # Frase textual del ATS que respalda el cambio y lo que hay que comprobar en campo.
+    quote = models.TextField(blank=True)
+    question = models.TextField(blank=True)
     sources = models.ManyToManyField(SourceFragment)
     cited_evidence = models.JSONField(null=True, editable=False, verbose_name="Evidencia citada")
     decision = models.CharField(max_length=10, choices=Decision, default=Decision.PENDING)
@@ -91,6 +109,23 @@ class ChangeProposal(models.Model):
     result = models.ForeignKey(AtsVersion, null=True, blank=True, on_delete=models.PROTECT)
 
 
+class Operation(models.Model):
+    version = models.ForeignKey(AtsVersion, related_name="operations", on_delete=models.PROTECT)
+    site = models.CharField(max_length=120)
+    started_by = models.CharField(max_length=120)
+    started_at = models.DateTimeField(auto_now_add=True)
+    closed_at = models.DateTimeField(null=True)
+    closed_by = models.CharField(max_length=120, blank=True)
+    comments = models.TextField(blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["version"], condition=models.Q(closed_at__isnull=True), name="one_open_operation_per_ats",
+            ),
+        ]
+
+
 class Verification(models.Model):
     class State(models.TextChoices):
         PENDING = "pending", "Sin verificar"
@@ -98,6 +133,7 @@ class Verification(models.Model):
         FAILED = "failed", "Con desvío"
 
     version = models.ForeignKey(AtsVersion, related_name="verifications", on_delete=models.PROTECT)
+    operation = models.ForeignKey(Operation, related_name="checks", on_delete=models.PROTECT, null=True)
     step_id = models.SlugField()
     site = models.CharField(max_length=120)
     question = models.TextField()
