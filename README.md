@@ -2,6 +2,8 @@
 
 Proyecto HSE para el hackatón Vaca Muerta Build 2026.
 
+**Demo en línea:** [laws-notes-she-bind.trycloudflare.com](https://laws-notes-she-bind.trycloudflare.com), con la [presentación](https://laws-notes-she-bind.trycloudflare.com/slides). Es un túnel temporal a la app que corre en nuestra máquina: funciona mientras esté encendida.
+
 La [wiki del proyecto](https://github.com/radiocutfm/vacamuertabuild/wiki) reúne la propuesta de Mile, el análisis de Martín, el glosario y el plan de trabajo.
 
 ## Ejecutar el prototipo
