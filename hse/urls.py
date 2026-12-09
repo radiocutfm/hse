@@ -27,6 +27,7 @@ verification_fields = ("id", "step_id", "site", "question", "state", "checked_by
 source_pattern = re.compile(r"\[(F-[A-Z0-9-]+)\]")
 mentioned_site_pattern = re.compile(r"\b(?:d[ \t]*-?[ \t]*|punto[ \t]+)([0-9]{1,2})\b", re.IGNORECASE)
 ats_target_pattern = re.compile(r"\[ATS:([a-z0-9-]+)\]")
+quote_pattern = re.compile(r"<cita>(.*?)</cita>", re.DOTALL)
 ats_targets = {
     "condiciones-previas": "Condiciones previas",
     "secuencia-de-carga": "Secuencia de carga",
@@ -37,6 +38,7 @@ ats_targets = {
     "emergencias": "Emergencias",
     "participantes-y-validacion": "Participantes y validación",
 }
+ats_step_pattern = re.compile(r"^\|\s*(\d+)\\?\.\s*([^|\n]+?)\s*\|([^|\n]*)\|([^|\n]*)\|", re.MULTILINE)
 
 
 
@@ -62,16 +64,64 @@ def destination_step(version):
     return next((step for step in version.steps if step["id"] == "destino"), {}) if version else {}
 
 
+def ats_steps(version):
+    """Pasos del ATS guardado: número, título, riesgos y controles."""
+    if not version or not version.reference_id:
+        return {}
+    return {
+        f"paso-{number}": (f"{number}. {title}", risks.strip(), controls.strip())
+        for number, title, risks, controls in ats_step_pattern.findall(version.reference.markdown)
+    }
+
+
+def ats_sections(version):
+    return ats_targets | {target: step[0] for target, step in ats_steps(version).items()}
+
+
 def ats_quote(version):
     """Cita textual del paso 9: sus controles hasta la frase que menciona el terreno."""
-    row = version.reference_id and re.search(
-        r"^\|\s*9\\?\.\s*Preparar destino\s*\|[^|\n]*\|([^|\n]*)\|", version.reference.markdown, re.MULTILINE,
-    )
-    if not row or re.search(r"[*_`\\\[\]]", row[1]):
+    controls = ats_steps(version).get("paso-9", ("", "", ""))[2]
+    if re.search(r"[*_`\\\[\]]", controls):
         return None
-    sentences = re.split(r"(?<=\.)\s+", row[1].strip())
+    sentences = re.split(r"(?<=\.)\s+", controls)
     last = next((index for index, sentence in enumerate(sentences) if "terreno" in sentence.casefold()), None)
     return None if last is None else " ".join(sentences[:last + 1])
+
+
+def plain_text(markdown):
+    return " ".join(re.sub(r"[\\*|]", " ", markdown).split())
+
+
+def ats_prompt(version):
+    """ATS guardado, sin el relleno de las tablas."""
+    if not version or not version.reference_id:
+        return "No disponible."
+    markdown = re.sub(r"\A---\n.*?\n---\n", "", version.reference.markdown, count=1, flags=re.DOTALL)
+    markdown = re.sub(r"(?:\\?_){3,}", "(sin completar)", markdown)
+    return re.sub(r"-{4,}", "---", re.sub(r"[ \t]{2,}", " ", markdown)).strip()
+
+
+def quoted_excerpt(version, target, quotes):
+    """Frases que el agente citó y están textuales en la sección. Si ninguna coincide, la sección entera."""
+    excerpt = ats_excerpt(version, target)
+    if not excerpt:
+        return None
+    text = plain_text(excerpt["markdown"])
+    found = [quote for quote in (plain_text(item).strip("«»\" ") for item in quotes) if quote and quote in text]
+    return {**excerpt, "markdown": "\n\n".join(found)} if found else excerpt
+
+
+def ats_excerpt(version, target):
+    """Texto literal de una sección o un paso del ATS guardado."""
+    if step := ats_steps(version).get(target):
+        return {"title": step[0], "markdown": "\n\n".join(filter(None, step[1:]))}
+    if target not in ats_targets or not version or not version.reference_id:
+        return None
+    section = re.search(
+        rf"^# {re.escape(ats_targets[target])}[ \t]*\n(.*?)(?=^# |\Z)",
+        version.reference.markdown, re.MULTILINE | re.DOTALL,
+    )
+    return {"title": ats_targets[target], "markdown": section[1].strip()} if section and section[1].strip() else None
 
 
 def proposal_detail(proposal, version, step, site):
@@ -94,7 +144,7 @@ def reference_detail(version):
     if not version or not version.reference_id:
         return None
     markdown = re.sub(r"\A---\n.*?\n---\n", "", version.reference.markdown, count=1, flags=re.DOTALL)
-    return {"markdown": markdown, "targets": ats_targets}
+    return {"markdown": markdown, "targets": ats_sections(version)}
 
 
 def selected_revision(request, code):
@@ -275,8 +325,9 @@ async def conversation(request):
     work = await Work.objects.filter(pk=WORK_CODE).afirst()
     if work is None:
         return JsonResponse({"error": "El caso de demostración todavía no está cargado."}, status=503)
-    version = await work.versions.order_by("-number").afirst()
+    version = await work.versions.select_related("reference").order_by("-number").afirst()
     steps = json.dumps(version.steps if version else [], ensure_ascii=False)
+    sections = ats_sections(version)
     step = destination_step(version)
     current_site = step.get("site", work.site)
     references = [source async for source in work.sources.values(*source_fields, "lens_ref")]
@@ -294,15 +345,19 @@ async def conversation(request):
         'Campos: {"site":"D-XX","after":"texto propuesto del paso Preparar destino",'
         '"reason":"motivo","source_ids":["F-DESTINO"]}. '
         "Dejá pendiente la comprobación en el nuevo destino. "
-        "Con una propuesta, respondé en una frase y preguntá si la aplicás: la tarjeta ya muestra el cambio. "
-        "El cambio se guarda recién cuando el supervisor lo acepta. "
-        "Escribí reason como una frase corta y after en una sola oración. "
+        "Con una propuesta, respondé solo «Cambia un paso del ATS: Preparar destino. ¿Lo actualizo así?». "
+        "Escribí after como «Queda por verificar terreno y apoyos en D-XX.» y reason como «Cambió la descarga.», "
+        "salvo que la cuadrilla haya dado otro detalle que corresponda incluir. "
         "Para consultas y cambios administrativos omití el bloque de propuesta. "
-        "Si la respuesta corresponde a una sección del ATS, agregá una marca [ATS:id] "
-        "en el texto de la respuesta, antes del bloque de propuesta si lo hay. "
-        f"Secciones permitidas (id: título): {json.dumps(ats_targets, ensure_ascii=False)}. "
+        "Ante cualquier pregunta sobre el trabajo, empezá siempre con una frase propia, directa y breve, que la conteste "
+        "(por ejemplo «No, no se puede entrar.») solo con lo que dice el ATS de abajo, "
+        "sin consultar hse-kb y sin sumar indicaciones propias. Si el ATS no lo dice o el dato está sin completar, aclaralo. "
+        "Agregá una sola marca [ATS:id] de la sección o el paso más específico y después una o más frases completas "
+        "de esa parte, copiadas textuales, cada una en <cita>…</cita>. La app muestra las citas debajo: no las repitas. "
+        "Al pedir una aclaración o responder sobre un cambio informado, omití la marca y las citas. "
+        f"Secciones y pasos (id: título): {json.dumps(sections, ensure_ascii=False)}. "
         f"Trabajo: {work.task}. Sitio del borrador: {current_site}. Pasos: {steps}.\n"
-        f"Referencias de este trabajo:\n{catalog}\n\nMensaje de la cuadrilla:\n{message.strip()}"
+        f"Referencias de este trabajo:\n{catalog}\n\nATS:\n{ats_prompt(version)}\n\nMensaje de la cuadrilla:\n{message.strip()}"
     )
     try:
         text = await chat.ask(prompt)
@@ -314,8 +369,9 @@ async def conversation(request):
         logger.exception("Falló el turno ACP")
         return JsonResponse({"error": "El agente ACP no pudo completar el turno."}, status=502)
     text, marker, raw_proposal = text.partition("<propuesta>")
-    target = next((value for value in ats_target_pattern.findall(text) if value in ats_targets), None)
-    text = ats_target_pattern.sub("", text)
+    target = next((value for value in ats_target_pattern.findall(text) if value in sections), None)
+    quotes = quote_pattern.findall(text)
+    text = quote_pattern.sub("", ats_target_pattern.sub("", text))
     cited = set(source_pattern.findall(text))
     allowed = {source["code"]: source for source in references}
     proposal = None
@@ -347,8 +403,9 @@ async def conversation(request):
     # La interfaz muestra las fuentes por su nombre.
     text = re.sub(r"[ \t]*" + source_pattern.pattern, "", text)
     return JsonResponse({
-        "text": text.strip(), "sources": sources, "proposal": proposal,
+        "text": text.strip() or "Esto dice el ATS:", "sources": sources, "proposal": proposal,
         "ats_target": "paso-9" if proposal else target,
+        "ats_excerpt": None if proposal else quoted_excerpt(version, target, quotes),
     })
 
 

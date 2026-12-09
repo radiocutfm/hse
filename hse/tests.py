@@ -94,6 +94,31 @@ class DemoApiTests(TestCase):
             version.reference = AtsReference(pk=1, markdown=row.format(controls))
             self.assertEqual(ats_quote(version), expected)
 
+    async def test_answers_show_the_literal_ats_text(self):
+        section, step = "Aislar el área y avisar.", "Cable sin tensión."
+        reference = await AtsReference.objects.acreate(digest="b" * 64, markdown=(
+            f"| 4\\. Enganche | Cortes. | {step} |\n\n# Emergencias\n\n{section}\n\n# Participantes y validación\n\nFirmas\n"
+        ))
+        ask = AsyncMock(return_value="Esto dice el ATS: [ATS:emergencias]")
+        with patch("hse.urls.chat", SimpleNamespace(ask=ask)):
+            async def excerpt():
+                response = await self.async_client.post(
+                    "/api/chat", {"message": "¿Cómo se hace?"}, content_type="application/json",
+                )
+                self.assertEqual(response.json()["text"], "Esto dice el ATS:")
+                return response.json()["ats_excerpt"]
+
+            self.assertIsNone(await excerpt())
+            await AtsVersion.objects.filter(work_id="W-01").aupdate(reference=reference)
+            self.assertEqual(await excerpt(), {"title": "Emergencias", "markdown": section})
+            ask.return_value = "Esto dice el ATS: [ATS:paso-4]"
+            self.assertEqual(await excerpt(), {"title": "4. Enganche", "markdown": f"Cortes.\n\n{step}"})
+            ask.return_value = f"Esto dice el ATS: [ATS:paso-4] <cita>{step}</cita><cita>Frase inventada.</cita>"
+            self.assertEqual((await excerpt())["markdown"], step)
+            ask.return_value = f"Esto dice el ATS: [ATS:emergencias] <cita>{step}</cita>"
+            self.assertEqual((await excerpt())["markdown"], section)
+        self.assertIn(step, ask.call_args.args[0])
+
     async def test_proposal_keeps_cited_source_after_it_changes(self):
         base = await AtsVersion.objects.aget(work_id="W-01", number=1)
         base.steps = [{"id": "destino", "title": "Preparar destino", "description": "Revisar D-01"}]
@@ -212,7 +237,7 @@ class DemoApiTests(TestCase):
             reference = await self.async_client.get(f"/api/work/W-01/ats-reference?revision={number}")
             self.assertEqual(reference.json()["markdown"], markdown)
         self.assertEqual(await AtsReference.objects.acount(), 1)
-        self.assertNotIn(markdown, chat.ask.call_args.args[0])
+        self.assertIn(markdown, chat.ask.call_args.args[0])
         self.assertEqual(result["site"], "D-02")
         self.assertEqual(result["version"]["number"], 2)
         self.assertEqual(result["version"]["steps"][0], base.steps[0])

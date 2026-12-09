@@ -25,7 +25,7 @@ function highlight(children: PhrasingContent[], quote?: string | null) {
 }
 
 // Las tablas «1. Paso | Riesgos | Medidas» se muestran como lista. Las demás siguen como tablas.
-function stepList(table: Table, quote?: string | null) {
+function stepList(table: Table, quote?: string | null, selected?: string) {
   const steps = table.children.slice(1).map((row) => ({ row, match: cellText(row.children[0]).match(/^(\d+)\.\s+(.+)$/) }));
   if (!steps.length || steps.some(({ row, match }) => !match || row.children.length !== 3)) return table;
   return element("ol", steps.map(({ row, match }) => {
@@ -45,11 +45,11 @@ function stepList(table: Table, quote?: string | null) {
         ]),
         ...(destination ? [element("div", [], { dataSlot: "details" })] : []),
       ]),
-    ], { id: `ats-paso-${number}`, tabIndex: -1, className: destination ? "destination" : "" });
+    ], { id: `ats-paso-${number}`, tabIndex: -1, className: `${destination ? "destination" : ""}${selected === `paso-${number}` ? " selected" : ""}` });
   }), { className: "steps" });
 }
 
-function remarkAts(targets: AtsReference["targets"], quote?: string | null) {
+function remarkAts(targets: AtsReference["targets"], quote?: string | null, selected?: string) {
   return (tree: Root) => {
     const ids = new Map(Object.entries(targets).map(([id, title]) => [title, id]));
     // El primer título es el nombre del archivo importado.
@@ -57,14 +57,17 @@ function remarkAts(targets: AtsReference["targets"], quote?: string | null) {
       const title = tree.children[0].children[0];
       if (title?.type !== "text" || !ids.has(title.value)) tree.children.shift();
     }
-    tree.children = tree.children.map((node) => {
-      if (node.type === "table") return stepList(node, quote);
-      if (node.type === "heading") {
-        const title = node.children[0];
-        const id = title?.type === "text" && ids.get(title.value);
-        if (id) node.data = { hProperties: { id: `ats-${id}`, tabIndex: -1 } };
-      }
-      return node;
+    // Cada título agrupa su contenido para poder resaltar la sección entera.
+    const sections: RootContent[][] = [[]];
+    for (const node of tree.children) {
+      if (node.type === "heading") sections.push([]);
+      sections.at(-1)!.push(node.type === "table" ? stepList(node, quote, selected) : node);
+    }
+    tree.children = sections.filter((nodes) => nodes.length).map((nodes) => {
+      const title = nodes[0].type === "heading" && nodes[0].children[0];
+      const id = title && title.type === "text" && ids.get(title.value);
+      return element("section", nodes, id
+        ? { id: `ats-${id}`, tabIndex: -1, className: id === selected ? "selected" : "" } : {});
     });
   };
 }
@@ -88,23 +91,36 @@ const components = {
   img: () => null,
 };
 
-const Content = memo(function Content({ reference, quote }: { reference: AtsReference; quote?: string | null }) {
+const Content = memo(function Content({ reference, quote, selected }: {
+  reference: AtsReference;
+  quote?: string | null;
+  selected?: string;
+}) {
   return (
-    <Markdown skipHtml remarkPlugins={[remarkTables, [remarkAts, reference.targets, quote]]} components={components}>
+    <Markdown skipHtml remarkPlugins={[remarkTables, [remarkAts, reference.targets, quote, selected]]} components={components}>
       {reference.markdown}
     </Markdown>
   );
 });
 
-export function AtsDocument({ reference, quote, tag, details }: {
+export function AtsExcerpt({ title, markdown }: { title: string; markdown: string }) {
+  return (
+    <blockquote className="ats-excerpt" aria-label={`Texto del ATS: ${title}`} tabIndex={0}>
+      <Markdown skipHtml remarkPlugins={[remarkTables]} components={components}>{markdown}</Markdown>
+    </blockquote>
+  );
+}
+
+export function AtsDocument({ reference, quote, selected, tag, details }: {
   reference: AtsReference;
   quote?: string | null;
+  selected?: string;
   tag: ReactNode;
   details: ReactNode;
 }) {
   return (
     <Destination.Provider value={{ tag, details }}>
-      <Content reference={reference} quote={quote} />
+      <Content reference={reference} quote={quote} selected={selected} />
     </Destination.Provider>
   );
 }

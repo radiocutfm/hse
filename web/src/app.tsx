@@ -4,7 +4,8 @@ import { AssistantRuntimeProvider, useAuiState, useLocalRuntime, type ChatModelA
 import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
 import { PendingActivity } from "./activity_view";
 import { post, sourceBody, type Proposal, type Source, type Work } from "./api";
-import { AtsDocument } from "./ats-document";
+import { Brand } from "./brand";
+import { AtsDocument, AtsExcerpt } from "./ats-document";
 import { Thread } from "./components/assistant-ui/thread";
 import { ProposalCard, SourceLinks, type OpenSource } from "./proposal-card";
 import { remarkTables } from "./remark-tables";
@@ -29,6 +30,7 @@ function MessageExtras({ work, onSave, onNavigate, onOpenSource }: {
   const proposal = useAuiState((s) => s.message.metadata?.custom?.proposal) as Proposal | undefined;
   const target = useAuiState((s) => s.message.metadata?.custom?.atsTarget) as string | undefined;
   const sources = useAuiState((s) => s.message.metadata?.custom?.sources) as Source[] | undefined;
+  const excerpt = useAuiState((s) => s.message.metadata?.custom?.atsExcerpt) as { title: string; markdown: string } | undefined;
   if (proposal) {
     return <ProposalCard proposal={proposal} work={work} onSave={onSave}
       onShowAts={() => onNavigate("paso-9")} onOpenSource={onOpenSource} />;
@@ -37,6 +39,7 @@ function MessageExtras({ work, onSave, onNavigate, onOpenSource }: {
   if (!title && !sources?.length) return null;
   return (
     <div className="message-links">
+      {excerpt && <AtsExcerpt {...excerpt} />}
       {sources && <SourceLinks sources={sources} onOpen={onOpenSource} />}
       {title && <button className="btn" type="button" onClick={() => onNavigate(target)}>Ver en el ATS: {title}</button>}
     </div>
@@ -67,7 +70,7 @@ function App() {
   const [chatError, setChatError] = useState("");
   const [waiting, setWaiting] = useState(false);
   const [chatProposals, setChatProposals] = useState<number[]>([]);
-  const [target, setTarget] = useState<{ id: string; focus?: boolean; instant?: boolean }>();
+  const [target, setTarget] = useState<{ id: string; focus?: boolean; instant?: boolean; plain?: boolean }>();
   const [document_, setDocument] = useState<{ source: Source; quote?: string }>();
   const [leadingProposal, setLeadingProposal] = useState<Proposal>();
   const [ticketRevision, setTicketRevision] = useState<number>();
@@ -79,8 +82,13 @@ function App() {
     const calm = target.instant || matchMedia("(prefers-reduced-motion: reduce)").matches;
     // En pantallas angostas el ATS queda arriba del chat: solo se va hasta ahí a pedido.
     if (!target.focus && !matchMedia("(min-width: 901px)").matches) return;
-    element?.scrollIntoView({ block: "start", inline: "nearest", behavior: calm ? "auto" : "smooth" });
-    if (target.focus) element?.focus({ preventScroll: true });
+    const panel = element?.closest(".ats");
+    if (!element || !panel) return;
+    // Se desplaza solo el panel del ATS. `scrollIntoView` también movería la página.
+    const top = panel.scrollTop + element.getBoundingClientRect().top - panel.getBoundingClientRect().top - 10;
+    panel.scrollTo({ top, behavior: calm ? "auto" : "smooth" });
+    if (target.focus && !matchMedia("(min-width: 901px)").matches) panel.scrollIntoView({ block: "start" });
+    if (target.focus) element.focus({ preventScroll: true });
   }, [loaded, target, document_]);
 
   async function loadWork() {
@@ -92,7 +100,7 @@ function App() {
       setWorkError("");
       // Al abrir, el ATS arranca en los pasos. Si ya hubo un cambio, en el que cambió.
       const changed = result.pending_proposals.length > 0 || (result.version?.number ?? 1) > 1;
-      setTarget((current) => current ?? { id: changed ? "paso-9" : "secuencia-de-carga", instant: true });
+      setTarget((current) => current ?? { id: changed ? "paso-9" : "secuencia-de-carga", instant: true, plain: true });
     } catch {
       setWorkError("No se pudo cargar el trabajo de demostración.");
     }
@@ -104,7 +112,7 @@ function App() {
     if (revision) {
       setTicketRevision(revision);
       setDocument(undefined);
-      setTarget({ id: "paso-9" });
+      setTarget({ id: "paso-9", plain: true });
     }
     loadWork();
   }
@@ -132,7 +140,7 @@ function App() {
         }
         return {
           content: [{ type: "text", text: result.text }],
-          metadata: { custom: { proposal: result.proposal, atsTarget: result.ats_target, sources: result.sources } },
+          metadata: { custom: { proposal: result.proposal, atsTarget: result.ats_target, atsExcerpt: result.ats_excerpt, sources: result.sources } },
         };
       } catch (error) {
         if (!abortSignal.aborted) {
@@ -185,11 +193,18 @@ function App() {
 
   return (
     <main className="layout">
+      <Brand />
       <div className="work">
         <header className="work-header">
           <div>
             <h1>{work?.task ?? "Revisión de ATS"}</h1>
-            {work && <p>ATS revisión {work.version?.number}. {simulated}</p>}
+            {work && <p>
+              <span key={work.version?.number} className={`revision${changed ? " changed" : ""}`}>
+                <svg aria-hidden="true" viewBox="0 0 16 20"><path d="M10 1H3a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6ZM10 1v5h5M5 11h6M5 15h4" /></svg>
+                ATS revisión {work.version?.number}
+              </span>
+              {simulated}
+            </p>}
           </div>
           {work && <p className="destination-status" role="status">Descarga <strong>{work.site}</strong> {tag}</p>}
         </header>
@@ -198,7 +213,8 @@ function App() {
           {workError && <p className="error" role="alert">{workError}</p>}
           {!work && !workError && <p role="status">Cargando trabajo…</p>}
           {work && (reference
-            ? <AtsDocument reference={reference} quote={proposal?.ats_quote} tag={tag} details={details} />
+            ? <AtsDocument reference={reference} quote={proposal?.ats_quote}
+              selected={target && !target.plain ? target.id : undefined} tag={tag} details={details} />
             : <>
               <ol className="steps">{work.version?.steps.map((step, index) => (
                 <li key={step.id} id={step.id === "destino" ? "ats-paso-9" : undefined} tabIndex={-1}

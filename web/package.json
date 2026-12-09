@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/app.tsx --bundle --jsx=automatic --minify --loader:.woff2=dataurl --outfile=dist/app.js && cp index.html dist/index.html"
+    "build": "esbuild src/app.tsx --bundle --jsx=automatic --minify --loader:.woff2=dataurl --loader:.svg=dataurl --outfile=dist/app.js && cp index.html dist/index.html"
   },
   "dependencies": {
     "@assistant-ui/react": "0.15.30",

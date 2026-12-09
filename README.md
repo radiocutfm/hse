@@ -20,7 +20,7 @@ Con un adaptador ya instalado, usá su ejecutable después de `--agent`. Por eje
 
 El comando abre `http://127.0.0.1:8765/`. Aplica las migraciones y carga un ATS inicial. Levanta Sphinx Lens por MCP y pasa su URL en `session/new` al agente seleccionado. El chat envía texto por HTTP a Django, que intercambia mensajes ACP por stdio y valida los IDs de las citas. El ATS y las fuentes se leen de SQLite. Al iniciar, si la revisión actual todavía no tiene un ATS de referencia, se importa una copia del Markdown local. Las nuevas revisiones conservan el vínculo a esa copia. Para regenerar el índice tras modificar `knowledge/`, ejecutá `uv run hse compile-kb` y reiniciá el chat.
 
-El prototipo comparte una sesión ACP para la demo local. Una consulta se procesa por vez. Los agentes suelen necesitar una cuenta propia y soporte para MCP HTTP. El directorio de trabajo que se les pasa es temporal y el MCP ofrece solo los documentos sintéticos de `knowledge/`.
+El prototipo comparte una sesión ACP para la demo local. Una consulta se procesa por vez. Los agentes suelen necesitar una cuenta propia y soporte para MCP HTTP. El directorio de trabajo que se les pasa es temporal y el MCP ofrece solo los documentos sintéticos de `knowledge/`. Cada consulta le envía al agente el ATS guardado, así que importá una copia sin datos de empresas ni personas.
 
 ## Caso de prueba manual
 
@@ -28,7 +28,7 @@ Abrí la app y ejecutá las consultas en el mismo chat. La respuesta se muestra 
 
 | Paso | Acción | Resultado esperado |
 | --- | --- | --- |
-| 1. Abrir el ATS | Mirá el panel izquierdo. | Aparecen **W-01**, **D-01**, la revisión 1 y el ATS completo de referencia si se importó desde `knowledge/ats-asc-pileta-general.md`. El pronóstico está marcado como simulado. |
+| 1. Abrir el ATS | Mirá el panel izquierdo. | Aparecen **W-01**, **D-01**, la revisión 1 y el ATS completo de referencia si se importó desde `knowledge/ats-pileta-general.md`. El pronóstico está marcado como simulado. |
 | 2. Consultar la KB | «¿Qué datos nos faltan para preparar el traslado de la pileta? Consultá la KB y citá la fuente». | Menciona datos faltantes como la tara, el equipo y los responsables. Tocá **Fuente** y comprobá en el panel izquierdo que el documento respalde la respuesta. |
 | 3. Cambiar el destino | «Llovió anoche y nos movieron la descarga a D-02. Todavía no revisamos el terreno ni los apoyos. ¿Qué queda pendiente?». | Aparece en el chat una propuesta con el antes, el después y una cita textual del paso 9. El ATS se desplaza a **Preparar destino** y resalta la misma frase. Sin el ATS completo, la tarjeta cita la fuente de demostración. |
 | 4. Cambiar un detalle administrativo | «También cambió la oficina donde entregamos la planilla. La descarga sigue en D-02. ¿Eso cambia qué debemos revisar?». | Mantiene el pendiente de D-02 y trata el cambio de oficina como administrativo. |

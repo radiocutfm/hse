@@ -1,3 +1,4 @@
+from datetime import timedelta
 from hashlib import sha256
 
 from django.db import transaction
@@ -8,7 +9,7 @@ from .models import AtsReference, AtsVersion, Observation, SourceFragment, Verif
 from .settings import ROOT
 
 WORK_CODE = "W-01"
-ATS_REFERENCE_PATH = ROOT / "knowledge" / "ats-asc-pileta-general.md"
+ATS_REFERENCE_PATH = ROOT / "knowledge" / "ats-pileta-general.md"
 FRAGMENTS = {
     "F-DESTINO": ("Preparación del destino", "pileta#preparacion-del-destino"),
     "F-PREVIAS": ("Datos para el borrador", "pileta#datos-para-el-borrador"),
@@ -44,7 +45,7 @@ def seed(index, reference_path=ATS_REFERENCE_PATH):
             "steps": [
                 {"id": "carga", "title": "Preparar carga", "description": "Identificar equipo y datos pendientes."},
                 {"id": "traslado", "title": "Traslado", "description": "Registrar el destino y el equipo asignado."},
-                {"id": "destino", "title": "Preparar destino", "site": "D-01", "description": "Queda por verificar terreno y apoyos en D-01."},
+                {"id": "destino", "title": "Preparar destino", "site": "D-01", "description": "Terreno y apoyos revisados en D-01."},
             ],
         },
     )
@@ -52,6 +53,8 @@ def seed(index, reference_path=ATS_REFERENCE_PATH):
         Verification.objects.create(
             version=version, step_id="destino", site=work.site,
             question="¿La cuadrilla verificó terreno y apoyos en este sitio?",
+            state=Verification.State.VERIFIED, checked_by="Supervisor del turno anterior",
+            checked_at=timezone.now() - timedelta(days=1), evidence="Dato de demostración.",
         )
         Observation.objects.create(
             work=work, kind=Observation.Kind.SIMULATED, site=work.site,
