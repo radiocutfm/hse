@@ -468,6 +468,17 @@ class AgentChatTests(SimpleTestCase):
         self.assertEqual("".join(chat.chunks), "Voy a consultar.\n\nRevisá el destino.")
 
 
+class SpokenSiteTests(SimpleTestCase):
+    def test_dictated_sites_count_as_mentioned(self):
+        from .urls import mentioned_sites
+
+        self.assertEqual(mentioned_sites("cambiaron la zona de descarga a de seis"), {"D-06"})
+        self.assertEqual(mentioned_sites("nos movieron a D-02"), {"D-02"})
+        self.assertEqual(mentioned_sites("al punto dos"), {"D-02"})
+        self.assertEqual(mentioned_sites("a de 6"), {"D-06"})
+        self.assertEqual(mentioned_sites("llovió anoche"), set())
+
+
 @patch("hse.voice.KEY_FILE", Path("/nonexistent/elevenlabs.key"))
 class VoiceTests(TestCase):
     @classmethod

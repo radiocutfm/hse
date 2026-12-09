@@ -33,7 +33,22 @@ turn_lock = asyncio.Lock()
 source_fields = ("code", "title", "revision", "text")
 verification_fields = ("id", "step_id", "site", "question", "state", "checked_by", "checked_at", "evidence")
 source_pattern = re.compile(r"\[((?:F|TP|AR|INT)-[A-Z0-9-]+(?:@\d+(?:\.\d+)*)?)\]")
-mentioned_site_pattern = re.compile(r"\b(?:d[ \t]*-?[ \t]*|punto[ \t]+)([0-9]{1,2})\b", re.IGNORECASE)
+mentioned_site_pattern = re.compile(r"\b(?:d[ \t]*-?[ \t]*|de[ \t]+|punto[ \t]+)([0-9]{1,2})\b", re.IGNORECASE)
+# El dictado escribe «de seis» o «D dos» en vez de «D-06»: se aceptan los números en palabras.
+spoken_numbers = {
+    "uno": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7, "ocho": 8,
+    "nueve": 9, "diez": 10, "once": 11, "doce": 12, "trece": 13, "catorce": 14, "quince": 15,
+}
+spoken_site_pattern = re.compile(
+    r"\b(?:d|de|dé|punto)[ \t]*-?[ \t]*(?:cero[ \t]+)?(" + "|".join(spoken_numbers) + r")\b", re.IGNORECASE,
+)
+
+
+def mentioned_sites(message):
+    """Lugares D-XX que el mensaje nombra, con cifras o, si vino del dictado, en palabras."""
+    sites = {f"D-{int(number):02d}" for number in mentioned_site_pattern.findall(message)}
+    sites |= {f"D-{spoken_numbers[word.casefold()]:02d}" for word in spoken_site_pattern.findall(message)}
+    return sites
 ats_target_pattern = re.compile(r"\[ATS:([a-z0-9-]+)\]")
 quote_pattern = re.compile(r"<cita>(.*?)</cita>", re.DOTALL)
 MAX_CHANGES = 4
@@ -334,7 +349,7 @@ def parse_changes(raw, version, current_site, message):
     site = text(data["site"], 60) if data.get("site") else ""
     if site == current_site:
         site = ""
-    mentioned = {f"D-{int(number):02d}" for number in mentioned_site_pattern.findall(message)}
+    mentioned = mentioned_sites(message)
     if site and site not in mentioned and (
         re.fullmatch(r"D-[0-9]+", site) or site.casefold() not in message.casefold()
     ):
