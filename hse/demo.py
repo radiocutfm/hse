@@ -52,17 +52,13 @@ def seed(index, reference_path=ATS_REFERENCE_PATH, trailers_path=TRAILERS_REFERE
         number=1,
         defaults={
             "recorded_by": "Escenario de demostración",
-            "steps": [
-                {"id": "carga", "title": "Preparar carga", "description": "Identificar equipo y datos pendientes."},
-                {"id": "traslado", "title": "Traslado", "description": "Registrar el destino y el equipo asignado."},
-                {"id": "destino", "title": "Preparar destino", "site": "D-01", "description": "Terreno y apoyos revisados en D-01."},
-            ],
+            "steps": [{"id": "paso-9", "description": "Terreno y apoyos revisados en D-01."}],
         },
     )
     if created:
         Verification.objects.create(
-            version=version, step_id="destino", site=work.site,
-            question="¿La cuadrilla verificó terreno y apoyos en este sitio?",
+            version=version, step_id="paso-9", site=work.site,
+            question="¿El terreno y los apoyos están firmes?",
             state=Verification.State.VERIFIED, checked_by="Supervisor del turno anterior",
             checked_at=timezone.now() - timedelta(days=1), evidence="Dato de demostración.",
         )
@@ -74,11 +70,11 @@ def seed(index, reference_path=ATS_REFERENCE_PATH, trailers_path=TRAILERS_REFERE
 
     attach_reference(work, reference_path)
 
-    # Segundo trabajo, de consulta. Existe solo si está su documento.
+    # El segundo trabajo existe solo si está su documento.
     if trailers_path.is_file():
         trailers, _ = Work.objects.get_or_create(code="W-02", defaults={
             "task": "Carga, descarga y transporte de tráileres", "site": "",
-            "scope": "Consulta del análisis de riesgo de la maniobra con malacate.",
+            "scope": "Maniobra con camión, malacate y semirremolque con rolos.",
         })
         AtsVersion.objects.get_or_create(
             work=trailers, number=1, defaults={"recorded_by": "Escenario de demostración"},

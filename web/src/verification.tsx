@@ -28,8 +28,9 @@ export function VerificationResult({ item }: { item: Verification }) {
   );
 }
 
-export function VerificationStub({ item, workCode, onSave }: {
+export function VerificationStub({ item, title, workCode, onSave }: {
   item: Verification;
+  title: string;
   workCode: string;
   onSave: () => void;
 }) {
@@ -55,26 +56,28 @@ export function VerificationStub({ item, workCode, onSave }: {
 
   if (item.state !== "pending") {
     return (
-      <section className={`stub ${item.state}`} aria-label={`Resultado en ${item.site}`}>
-        <h3 role="status"><StateIcon state={item.state} />{labels[item.state]} en {item.site}</h3>
+      <section className={`stub ${item.state}`} aria-label={`Resultado: ${title}`}>
+        <h3 role="status"><StateIcon state={item.state} />{labels[item.state]}</h3>
+        <p>{item.question}</p>
         <VerificationResult item={item} />
       </section>
     );
   }
   return (
-    <section className="stub pending" aria-label={`Verificación en ${item.site}`}>
+    <section className="stub pending" aria-label={`Verificación: ${title}`}>
       {!open ? <>
         <p className="stub-title">
           <svg className="pin" aria-hidden="true" viewBox="0 0 26 32">
             <path d="M13 0a13 13 0 0 1 13 13c0 9-13 19-13 19S0 22 0 13A13 13 0 0 1 13 0Zm0 8a5 5 0 1 0 0 10a5 5 0 1 0 0-10Z" />
           </svg>
-          Ahora falta verificar {item.site}
+          {title}
         </p>
+        <p>{item.question}</p>
         <button className="btn btn-dark" type="button" onClick={() => setOpen(true)}>Registrar resultado</button>
       </> : (
         <form onSubmit={save}>
           <fieldset disabled={saving}>
-            <legend>{item.step_id === "destino" ? "¿Cómo están el terreno y los apoyos?" : item.question}</legend>
+            <legend>{item.question}</legend>
             <div className="options">
               {(["verified", "failed"] as const).map((value) => (
                 <label key={value}>

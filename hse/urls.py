@@ -29,16 +29,7 @@ source_pattern = re.compile(r"\[(F-[A-Z0-9-]+)\]")
 mentioned_site_pattern = re.compile(r"\b(?:d[ \t]*-?[ \t]*|punto[ \t]+)([0-9]{1,2})\b", re.IGNORECASE)
 ats_target_pattern = re.compile(r"\[ATS:([a-z0-9-]+)\]")
 quote_pattern = re.compile(r"<cita>(.*?)</cita>", re.DOTALL)
-ats_targets = {
-    "condiciones-previas": "Condiciones previas",
-    "secuencia-de-carga": "Secuencia de carga",
-    "transporte-y-descarga": "Transporte y descarga",
-    "paso-9": "9. Preparar destino",
-    "criterios-de-detencion": "Criterios de detención",
-    "datos-tecnicos-y-recursos": "Datos técnicos y recursos",
-    "emergencias": "Emergencias",
-    "participantes-y-validacion": "Participantes y validación",
-}
+MAX_CHANGES = 4
 ats_step_pattern = re.compile(r"^\|\s*(\d+)\\?\.\s*([^|\n]+?)\s*\|([^|\n]*)\|([^|\n]*)\|", re.MULTILINE)
 
 
@@ -61,10 +52,6 @@ def index(request):
     return response
 
 
-def destination_step(version):
-    return next((step for step in version.steps if step["id"] == "destino"), {}) if version else {}
-
-
 def ats_steps(version):
     """Pasos del ATS guardado: número, título, riesgos y controles."""
     if not version or not version.reference_id:
@@ -78,7 +65,7 @@ def ats_steps(version):
 def ats_sections(version):
     """Secciones y pasos a los que puede apuntar una respuesta."""
     if not version or not version.reference_id:
-        return ats_targets
+        return {}
     markdown = version.reference.markdown
     title = re.search(r"\A---\n.*?^title: (.*?)$", markdown, re.MULTILINE | re.DOTALL)
     headings = [heading.strip() for heading in re.findall(r"^# (.+)$", markdown, re.MULTILINE)]
@@ -87,18 +74,8 @@ def ats_sections(version):
     } | {target: step[0] for target, step in ats_steps(version).items()}
 
 
-def ats_quote(version):
-    """Cita textual del paso 9: sus controles hasta la frase que menciona el terreno."""
-    controls = ats_steps(version).get("paso-9", ("", "", ""))[2]
-    if re.search(r"[*_`\\\[\]]", controls):
-        return None
-    sentences = re.split(r"(?<=\.)\s+", controls)
-    last = next((index for index, sentence in enumerate(sentences) if "terreno" in sentence.casefold()), None)
-    return None if last is None else " ".join(sentences[:last + 1])
-
-
 def plain_text(markdown):
-    return " ".join(re.sub(r"[\\*|]", " ", markdown).split())
+    return " ".join(re.sub(r"[\\*]", "", markdown).replace("|", " ").split())
 
 
 def ats_prompt(version):
@@ -110,13 +87,18 @@ def ats_prompt(version):
     return re.sub(r"-{4,}", "---", re.sub(r"[ \t]{2,}", " ", markdown)).strip()
 
 
+def literal_quote(quote, markdown):
+    """La cita, si está textual en ese fragmento del ATS. Si junta frases salteadas, la primera que esté."""
+    quote, text = plain_text(quote).strip("«»\" "), plain_text(markdown)
+    return next((part for part in (quote, *re.split(r"(?<=\.)\s+", quote)) if part and part in text), "")
+
+
 def quoted_excerpt(version, target, quotes):
     """Frases que el agente citó y están textuales en la sección. Si ninguna coincide, la sección entera."""
     excerpt = ats_excerpt(version, target)
     if not excerpt:
         return None
-    text = plain_text(excerpt["markdown"])
-    found = [quote for quote in (plain_text(item).strip("«»\" ") for item in quotes) if quote and quote in text]
+    found = list(filter(None, (literal_quote(quote, excerpt["markdown"]) for quote in quotes)))
     return {**excerpt, "markdown": "\n\n".join(found)} if found else excerpt
 
 
@@ -134,20 +116,23 @@ def ats_excerpt(version, target):
     return {"title": title, "markdown": section[1].strip()} if section and section[1].strip() else None
 
 
-def proposal_detail(proposal, version, step, site):
-    sources = proposal.cited_evidence
-    if sources is None:
-        sources = [{field: getattr(source, field) for field in source_fields} for source in proposal.sources.all()]
+def review_detail(review, work):
+    """Una propuesta reúne todas las partes del ATS que toca un cambio informado."""
+    titles = ats_sections(review.base)
+    changes = list(review.proposals.order_by("pk"))
     return {
-        "id": proposal.pk, "version": version.number, "title": step["title"],
-        "site": site, "before": proposal.before, "after": proposal.after,
-        "reason": proposal.reason,
-        "previous_site": step.get("site") or version.verifications.filter(
-            step_id=step["id"],
-        ).values_list("site", flat=True).first(),
-        "ats_quote": ats_quote(version),
-        "sources": sources,
+        "id": review.pk, "version": review.base.number, "reason": changes[0].reason,
+        "site": review.observation.site, "previous_site": work.site,
+        "changes": [{
+            "step": change.step_id, "title": titles.get(change.step_id, change.step_id),
+            "before": change.before, "after": change.after, "quote": change.quote,
+        } for change in changes],
     }
+
+
+def overall_state(states):
+    """Un desvío o algo sin verificar define el estado del trabajo."""
+    return next((state for state in ("failed", "pending", "verified") if state in states), None)
 
 
 def reference_detail(version):
@@ -173,12 +158,11 @@ def work_list(request):
     works = []
     for work in Work.objects.order_by("code"):
         version = work.versions.order_by("-number").first()
-        check = version and version.verifications.filter(step_id="destino").first()
+        states = set(version.verifications.values_list("state", flat=True)) if version else set()
         works.append({
-            "code": work.code, "task": work.task, "scope": work.scope,
-            "site": check.site if check else work.site,
+            "code": work.code, "task": work.task, "scope": work.scope, "site": work.site,
             "revision": version.number if version else None,
-            "state": check.state if check else None,
+            "state": overall_state(states),
         })
     return JsonResponse({"works": works})
 
@@ -189,21 +173,20 @@ def work_detail(request, code):
     work = get_object_or_404(Work, pk=code)
     version = selected_revision(request, code)
     checks = list(version.verifications.values(*verification_fields)) if version else []
-    step = destination_step(version)
-    pending = ChangeProposal.objects.filter(
-        review__base=version, review__observation__isnull=False,
-        step_id="destino", decision=ChangeProposal.Decision.PENDING,
-    ).select_related("review__observation").prefetch_related("sources").order_by("-pk") if step and "revision" not in request.GET else []
-    site = step.get("site") or next((check["site"] for check in checks if check["step_id"] == "destino"), None)
+    history = "revision" in request.GET
+    pending = [] if history or not version else Review.objects.filter(
+        base=version, observation__isnull=False, proposals__decision=ChangeProposal.Decision.PENDING,
+    ).select_related("base__reference", "observation").distinct().order_by("-pk")
+    checked_site = next((check["site"] for check in checks if check["site"]), None)
     return JsonResponse({
         "ats_reference": reference_detail(version),
         "pending_proposals": [
-            proposal_detail(proposal, version, step, proposal.review.observation.site)
-            for proposal in pending
+            review_detail(review, work) for review in pending
         ],
         "code": work.code,
         "task": work.task,
-        "site": site if "revision" in request.GET else site or work.site,
+        "site": checked_site if history else work.site,
+        "state": overall_state({check["state"] for check in checks}),
         "scope": work.scope,
         "context": work.context,
         "version": (
@@ -217,18 +200,50 @@ def work_detail(request, code):
 
 @sync_to_async
 @transaction.atomic
-def save_proposal(work, version, step, data, message, evidence):
+def save_review(work, version, data, message):
     observation = Observation.objects.create(
         work=work, kind=Observation.Kind.REPORTED, site=data["site"],
         description=message, origin="Chat de la cuadrilla", observed_at=timezone.now(),
     )
     review = Review.objects.create(base=version, observation=observation, agent="ACP")
-    proposal = ChangeProposal.objects.create(
-        review=review, step_id=step["id"], before=step["description"],
-        after=data["after"].strip(), reason=data["reason"].strip(), cited_evidence=evidence,
-    )
-    proposal.sources.set(data["source_ids"])
-    return proposal_detail(proposal, version, step, observation.site)
+    notes = {note["id"]: note["description"] for note in version.steps}
+    for change in data["changes"]:
+        ChangeProposal.objects.create(
+            review=review, step_id=change["step"], before=notes.get(change["step"], ""), after=change["after"],
+            reason=data["reason"], quote=change["quote"], question=change["check"], cited_evidence=[],
+        )
+    return review_detail(review, work)
+
+
+def parse_changes(raw, version, current_site, message):
+    """Valida la propuesta del agente contra el ATS guardado y el mensaje de la cuadrilla."""
+    def text(value, limit=600):
+        if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
+            raise ValueError
+        return value.strip()
+
+    data = json.loads(raw)
+    site = text(data["site"], 60) if data.get("site") else ""
+    if site == current_site:
+        site = ""
+    mentioned = {f"D-{int(number):02d}" for number in mentioned_site_pattern.findall(message)}
+    if site and site not in mentioned and (
+        re.fullmatch(r"D-[0-9]+", site) or site.casefold() not in message.casefold()
+    ):
+        raise ValueError
+    changes = []
+    for item in data["changes"]:
+        step = text(item["step"])
+        excerpt = ats_excerpt(version, step)
+        if not excerpt or step in {change["step"] for change in changes}:
+            raise ValueError
+        change = {"step": step, "after": text(item["after"]), "check": text(item["check"])}
+        # Sin una frase del ATS que lo respalde, el cambio no se propone.
+        if quote := literal_quote(text(item["quote"]), excerpt["markdown"]):
+            changes.append({**change, "quote": quote})
+    if not 1 <= len(changes) <= MAX_CHANGES:
+        raise ValueError
+    return {"site": site, "reason": text(data["reason"]), "changes": changes}
 
 
 @require_POST
@@ -239,8 +254,10 @@ def decide(request, code):
         decision = payload["decision"]
         if type(proposal_id) is not int or decision not in ("accepted", "edited", "rejected"):
             raise ValueError
-        after = payload["after"] if decision == "edited" else None
-        if decision == "edited" and (not isinstance(after, str) or not 1 <= len(after.strip()) <= 2000):
+        edits = payload["after"] if decision == "edited" else {}
+        if decision == "edited" and (not isinstance(edits, dict) or not edits or not all(
+            isinstance(value, str) and 1 <= len(value.strip()) <= 2000 for value in edits.values()
+        )):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return JsonResponse({"error": "La decisión o el texto editado no son válidos."}, status=400)
@@ -249,47 +266,46 @@ def decide(request, code):
         # Acquire SQLite's writer lock before reading the current revision.
         if not Work.objects.filter(pk=code).update(site=F("site")):
             raise Http404
-        proposal = get_object_or_404(
-            ChangeProposal.objects.select_related("review__base", "review__observation"),
-            pk=proposal_id, review__base__work_id=code,
+        review = get_object_or_404(
+            Review.objects.select_related("base", "observation"), pk=proposal_id, base__work_id=code,
         )
-        base = proposal.review.base
-        if proposal.decision != ChangeProposal.Decision.PENDING:
-            if proposal.decision == decision and (
-                after is None or any(
-                    step["id"] == proposal.step_id and step["description"] == after.strip()
-                    for step in proposal.result.steps
-                )
-            ):
-                return JsonResponse({"decision": decision, "version": proposal.result.number if proposal.result else None})
+        work, base = Work.objects.get(pk=code), review.base
+        changes = {change.step_id: change for change in review.proposals.order_by("pk")}
+        if not changes or edits.keys() - changes.keys():
+            return JsonResponse({"error": "La decisión o el texto editado no son válidos."}, status=400)
+        texts = {step: edits.get(step, change.after).strip() for step, change in changes.items()}
+        first = next(iter(changes.values()))
+        if first.decision != ChangeProposal.Decision.PENDING:
+            saved = {note["id"]: note["description"] for note in first.result.steps} if first.result else {}
+            if first.decision == decision and (not first.result or all(saved[step] == texts[step] for step in texts)):
+                return JsonResponse({"decision": decision, "version": first.result.number if first.result else None})
             return JsonResponse({"error": "La propuesta ya tiene una decisión."}, status=409)
         if AtsVersion.objects.filter(work_id=code, number__gt=base.number).exists():
             return JsonResponse({"error": "El ATS cambió. Pedí una nueva revisión."}, status=409)
+        result = None
         if decision != "rejected":
-            site = proposal.review.observation.site
-            steps = [
-                {**step, "site": site, "description": after.strip() if after is not None else proposal.after}
-                if step["id"] == proposal.step_id else step
-                for step in base.steps
-            ]
-            proposal.result = AtsVersion.objects.create(
+            site = review.observation.site or work.site
+            result = AtsVersion.objects.create(
                 work_id=code, number=base.number + 1, previous=base, reference_id=base.reference_id,
-                steps=steps, recorded_by="Supervisor de la demo",
+                steps=[note for note in base.steps if note["id"] not in changes] + [
+                    {"id": step, "description": text} for step, text in texts.items()
+                ],
+                recorded_by="Supervisor de la demo",
             )
-            for verification in base.verifications.exclude(step_id=proposal.step_id):
-                verification.pk = None
-                verification.version = proposal.result
-                verification.save()
-            Verification.objects.create(
-                version=proposal.result, step_id=proposal.step_id, site=site,
-                question="¿La cuadrilla verificó terreno y apoyos en este sitio?",
-            )
+            for check in base.verifications.exclude(step_id__in=changes):
+                check.pk, check.version = None, result
+                if check.site != site:
+                    # Lo revisado en otro lugar se vuelve a revisar en el nuevo.
+                    check.site, check.state = site, Verification.State.PENDING
+                    check.checked_by, check.checked_at, check.evidence = "", None, ""
+                check.save()
+            for step, change in changes.items():
+                Verification.objects.create(version=result, step_id=step, site=site, question=change.question)
             Work.objects.filter(pk=code).update(site=site)
-        proposal.decision = decision
-        proposal.decided_by = "Supervisor de la demo"
-        proposal.decided_at = timezone.now()
-        proposal.save(update_fields=["decision", "decided_by", "decided_at", "result"])
-    return JsonResponse({"decision": decision, "version": proposal.result.number if proposal.result else None})
+        review.proposals.update(
+            decision=decision, decided_by="Supervisor de la demo", decided_at=timezone.now(), result=result,
+        )
+    return JsonResponse({"decision": decision, "version": result.number if result else None})
 
 
 @require_POST
@@ -355,43 +371,32 @@ async def conversation(request):
     if work is None:
         return JsonResponse({"error": "Ese trabajo no está cargado."}, status=503)
     version = await work.versions.select_related("reference").order_by("-number").afirst()
-    steps = json.dumps(version.steps if version else [], ensure_ascii=False)
+    notes = json.dumps(version.steps if version else [], ensure_ascii=False)
     sections = ats_sections(version)
-    step = destination_step(version)
-    current_site = step.get("site", work.site)
-    references = [source async for source in work.sources.values(*source_fields, "lens_ref")]
-    catalog = "\n".join(f"{ref['code']}: {ref['lens_ref']}" for ref in references)
-    change_rules = (
-        "Solo si el mensaje de este turno confirma un cambio a un destino D-XX distinto "
-        "del actual, agregá al final un único bloque <propuesta> con JSON y cerralo con </propuesta>. "
-        "Normalizá D02, d 02 y punto 2 a D-02. "
-        "Si informan que cambió la descarga sin decir a qué punto, preguntá a qué punto. "
-        "Si la respuesta siguiente indica el nuevo punto, usá ese dato para la propuesta. "
-        'Campos: {"site":"D-XX","after":"texto propuesto del paso Preparar destino",'
-        '"reason":"motivo","source_ids":["F-DESTINO"]}. '
-        "Dejá pendiente la comprobación en el nuevo destino. "
-        "Con una propuesta, respondé solo «Cambia un paso del ATS: Preparar destino. ¿Lo actualizo así?». "
-        "Escribí after como «Queda por verificar terreno y apoyos en D-XX.» y reason como «Cambió la descarga.», "
-        "salvo que la cuadrilla haya dado otro detalle que corresponda incluir. "
-    ) if step else (
-        "Este trabajo es solo de consulta: si informan un cambio, aclará en una frase que desde acá no se puede guardar, sin ofrecer registrarlo. "
-    )
+    references = [source async for source in work.sources.values(*source_fields)]
     prompt = (
-        f"Asistís con el ATS simulado {work.code}. Respondé en español, con brevedad. "
-        "Cuando uses una referencia de hse-kb, citá su ID como [F-DESTINO]. "
-        "Si falta información, pedí una aclaración. Las verificaciones las realiza la cuadrilla. "
-        "Mantené como pendiente lo que todavía requiera verificación. "
-        f"{change_rules}"
-        "Para consultas y cambios administrativos omití el bloque de propuesta. "
-        "Ante cualquier pregunta sobre el trabajo, empezá siempre con una frase propia, directa y breve, que la conteste "
-        "(por ejemplo «No, no se puede entrar.») solo con lo que dice el ATS de abajo, "
-        "sin consultar hse-kb y sin sumar indicaciones propias. Si el ATS no lo dice o el dato está sin completar, aclaralo. "
-        "Agregá una sola marca [ATS:id] de la sección o el paso más específico y después una o más frases completas "
-        "de esa parte, copiadas textuales, cada una en <cita>…</cita>. La app muestra las citas debajo: no las repitas. "
-        "Al pedir una aclaración o responder sobre un cambio informado, omití la marca y las citas. "
-        f"Secciones y pasos (id: título): {json.dumps(sections, ensure_ascii=False)}. "
-        f"Trabajo: {work.task}. Sitio del borrador: {current_site or 'sin definir'}. Pasos: {steps}.\n"
-        f"Referencias de este trabajo:\n{catalog}\n\nATS:\n{ats_prompt(version)}\n\nMensaje de la cuadrilla:\n{message.strip()}"
+        f"Asistís a una cuadrilla con el ATS simulado {work.code}. Respondé en español, breve y sin deliberar de más. "
+        "El mensaje es uno de estos cuatro casos.\n"
+        "A) Avisan un cambio sin el dato necesario, como a qué punto los movieron: hacé una sola pregunta corta y nada más.\n"
+        "B) Confirman un cambio de lugar, equipo, personas, carga, clima u otra condición del trabajo, en este mensaje o "
+        "completando el anterior: respondé solo con el bloque <propuesta>JSON</propuesta>. "
+        f"Incluí solo las partes del ATS que hay que volver a comprobar por ese cambio, de 1 a {MAX_CHANGES}, empezando por la más "
+        "importante. Usá el id de un paso o, si corresponde a todo el trabajo, el de una sección. "
+        "Si cambió la descarga, es una sola parte: el paso donde se prepara el destino o se posiciona el equipo. "
+        'Forma: {"site":null,"reason":"Cambió el malacate.","changes":[{"step":"id","after":"Queda por verificar …",'
+        '"check":"¿…?","quote":"…"}]}. site es el lugar nuevo, como D-02 (también si dicen D02 o punto 2), o null si no cambió. '
+        "after es una oración sobre lo que cambió; si cambió la descarga, «Queda por verificar terreno y apoyos en D-02.». "
+        "check es una pregunta corta que se responde mirando en el lugar, donde «sí» significa que está en condiciones. "
+        "quote es una o dos frases seguidas de esa parte, copiadas sin modificar.\n"
+        "C) Preguntan algo del trabajo: contestá con una frase directa, por ejemplo «No, no se puede entrar.», solo con lo que "
+        "dice el ATS y sin indicaciones propias. Si no lo dice o está sin completar, aclaralo. Agregá una sola marca [ATS:id] de la "
+        "parte más específica y una o más frases textuales de esa parte, cada una en <cita>…</cita>.\n"
+        "D) Es administrativo o ajeno al trabajo: aclaralo en una frase, sin marca, citas ni propuesta.\n"
+        "Nunca des por guardado un cambio: lo acepta el supervisor, y las verificaciones las hace la cuadrilla. "
+        "No uses herramientas: todo lo necesario está acá.\n\n"
+        f"Partes del ATS (id: título): {json.dumps(sections, ensure_ascii=False)}\n"
+        f"Trabajo: {work.task}. Lugar actual: {work.site or 'sin definir'}. Notas vigentes: {notes}\n\n"
+        f"ATS:\n{ats_prompt(version)}\n\nMensaje de la cuadrilla:\n{message.strip()}"
     )
     try:
         text = await chat.ask(prompt, work.code)
@@ -416,29 +421,19 @@ async def conversation(request):
             raw, closing, trailing = raw_proposal.partition("</propuesta>")
             if not closing or trailing.strip():
                 raise ValueError
-            data = json.loads(raw)
-            site, after, reason, source_ids = (data[key] for key in ("site", "after", "reason", "source_ids"))
-            mentioned_sites = {f"D-{int(number):02d}" for number in mentioned_site_pattern.findall(message)}
-            if (
-                not step
-                or not isinstance(site, str) or not re.fullmatch(r"D-[0-9]{2}", site)
-                or site == current_site or site not in mentioned_sites
-                or not all(isinstance(value, str) and 1 <= len(value.strip()) <= 2000 for value in (after, reason))
-                or not isinstance(source_ids, list) or not all(isinstance(code, str) and code in allowed for code in source_ids)
-                or "F-DESTINO" not in source_ids
-            ):
-                raise ValueError
-        except (KeyError, TypeError, ValueError):
+            data = parse_changes(raw, version, work.site, message)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            logger.warning("Propuesta inválida del agente: %s", raw_proposal)
             return JsonResponse({"error": "El agente devolvió una propuesta inválida. Volvé a consultar."}, status=422)
-        evidence = [{field: allowed[code][field] for field in source_fields} for code in dict.fromkeys(source_ids)]
-        proposal = await save_proposal(work, version, step, data, message.strip(), evidence)
-        cited.update(source_ids)
+        proposal = await save_review(work, version, data, message.strip())
+        count = len(data["changes"])
+        text = "Cambia 1 parte del ATS. ¿La actualizo así?" if count == 1 else f"Cambian {count} partes del ATS. ¿Las actualizo así?"
     sources = [{field: ref[field] for field in source_fields} for ref in references if ref["code"] in cited]
     # La interfaz muestra las fuentes por su nombre.
     text = re.sub(r"[ \t]*" + source_pattern.pattern, "", text)
     return JsonResponse({
         "text": text.strip() or "Esto dice el ATS:", "sources": sources, "proposal": proposal,
-        "ats_target": "paso-9" if proposal else target,
+        "ats_target": proposal["changes"][0]["step"] if proposal else target,
         "ats_excerpt": None if proposal else quoted_excerpt(version, target, quotes),
     })
 

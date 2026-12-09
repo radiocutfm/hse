@@ -82,6 +82,9 @@ class ChangeProposal(models.Model):
     before = models.TextField(blank=True)
     after = models.TextField()
     reason = models.TextField()
+    # Frase textual del ATS que respalda el cambio y lo que hay que comprobar en campo.
+    quote = models.TextField(blank=True)
+    question = models.TextField(blank=True)
     sources = models.ManyToManyField(SourceFragment)
     cited_evidence = models.JSONField(null=True, editable=False, verbose_name="Evidencia citada")
     decision = models.CharField(max_length=10, choices=Decision, default=Decision.PENDING)

@@ -1,3 +1,4 @@
+import json
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,7 +13,6 @@ from django.test import SimpleTestCase, TestCase
 from .agent import AgentChat
 from .demo import FRAGMENTS, seed
 from .models import AtsReference, AtsVersion, SourceFragment, Verification, Work
-from .urls import ats_quote
 
 
 class DemoApiTests(TestCase):
@@ -63,6 +63,8 @@ class DemoApiTests(TestCase):
         self.assertEqual(self.client.get("/admin/hse/atsreference/add/").status_code, 403)
 
     async def test_agent_reference_must_belong_to_the_work(self):
+        reference = await AtsReference.objects.acreate(digest="d" * 64, markdown="| 9\\. Destino | Vuelco. | Mirar. |\n")
+        await AtsVersion.objects.filter(work_id="W-01").aupdate(reference=reference)
         ask = AsyncMock(return_value="Revisá el destino [F-DESTINO]. [ATS:paso-9]")
         with patch("hse.urls.chat", SimpleNamespace(ask=ask)):
             accepted = await self.async_client.post(
@@ -84,18 +86,6 @@ class DemoApiTests(TestCase):
                 "/api/chat", {"message": "Cambió el destino."}, content_type="application/json",
             )
             self.assertEqual(rejected.status_code, 422)
-
-    def test_ats_quote_is_literal_text_from_step_nine(self):
-        version = AtsVersion.objects.get(work_id="W-01", number=1)
-        self.assertIsNone(ats_quote(version))
-        row = "| 8\\. Transporte | Choque. | Revisar terreno. |\n| 9\\. Preparar destino | Vuelco. | {} |\n"
-        for controls, expected in (
-            ("Avisar al llegar. Mirar el terreno. Delimitar.", "Avisar al llegar. Mirar el terreno."),
-            ("Delimitar el área.", None),
-            ("Mirar el **terreno**.", None),
-        ):
-            version.reference = AtsReference(pk=1, markdown=row.format(controls))
-            self.assertEqual(ats_quote(version), expected)
 
     async def test_answers_show_the_literal_ats_text(self):
         section, step = "Aislar el área y avisar.", "Cable sin tensión."
@@ -122,140 +112,109 @@ class DemoApiTests(TestCase):
             self.assertEqual((await excerpt())["markdown"], section)
         self.assertIn(step, ask.call_args.args[0])
 
-    async def test_proposal_keeps_cited_source_after_it_changes(self):
+    async def prepare_change(self):
+        reference = await AtsReference.objects.acreate(digest="c" * 64, markdown=(
+            "| 4\\. Enganche | Cortes. | Cable sin tensión. Usar puntos aptos. |\n"
+            "| 9\\. Preparar destino | Vuelco. | Confirmar terreno. Delimitar. |\n\n"
+            "# Criterios de detención\n\nSuspender por **viento**.\n"
+        ))
         base = await AtsVersion.objects.aget(work_id="W-01", number=1)
-        base.steps = [{"id": "destino", "title": "Preparar destino", "description": "Revisar D-01"}]
-        await base.asave(update_fields=["steps"])
-        answer = (
-            'Revisá el destino. [F-DESTINO]\n'
-            '<propuesta>{"site":"D-02","after":"Revisar terreno y apoyos en D-02.",'
-            '"reason":"Cambió el lugar.","source_ids":["F-DESTINO"]}</propuesta>'
-        )
-        with patch("hse.urls.chat", SimpleNamespace(ask=AsyncMock(return_value=answer))):
-            first = await self.async_client.post(
-                "/api/chat", {"message": "Nos movieron a D-02"}, content_type="application/json",
-            )
-            self.assertEqual(first.status_code, 200)
-            original = first.json()["proposal"]["sources"]
-            await SourceFragment.objects.filter(pk="F-DESTINO").aupdate(
-                title="Fundamento actualizado", revision="DEMO-2", text="Texto nuevo.",
-            )
-            reloaded = (await self.async_client.get("/api/work/W-01")).json()
-            self.assertEqual(reloaded["pending_proposals"][0]["sources"], original)
-            self.assertEqual(reloaded["sources"][0]["revision"], "DEMO-2")
-            second = await self.async_client.post(
-                "/api/chat", {"message": "Nos movieron a D-02"}, content_type="application/json",
-            )
-            self.assertEqual(second.status_code, 200)
-            self.assertEqual(second.json()["proposal"]["sources"][0]["text"], "Texto nuevo.")
-            self.assertEqual(second.json()["proposal"]["sources"][0]["revision"], "DEMO-2")
+        base.reference, base.steps = reference, [{"id": "paso-9", "description": "Revisado en D-01."}]
+        await base.asave()
+        return await Verification.objects.acreate(version=base, step_id="paso-9", site="D-01", question="¿Firme?")
 
-    async def test_destination_proposals_are_validated_and_decided_once(self):
-        base = await AtsVersion.objects.aget(work_id="W-01", number=1)
-        base.steps = [
-            {"id": "carga", "title": "Carga", "description": "Conservar"},
-            {"id": "destino", "title": "Preparar destino", "description": "Revisar D-01"},
-        ]
-        markdown = "# ATS completo de la cuadrilla"
-        base.reference = await AtsReference.objects.acreate(
-            digest=sha256(markdown.encode()).hexdigest(), markdown=markdown,
-        )
-        await base.asave(update_fields=["steps", "reference"])
-        check = await Verification.objects.acreate(
-            version=base, step_id="destino", site="D-01",
-        )
-        answer = (
-            'Revisá el destino. [F-DESTINO]\n'
-            '<propuesta>{"site":"D-02","after":"Revisar terreno y apoyos en D-02.",'
-            '"reason":"Cambió el punto de descarga.","source_ids":["F-DESTINO"]}</propuesta>'
-        )
-        with patch("hse.urls.chat", SimpleNamespace(ask=AsyncMock())) as chat:
-            for invalid in (
-                answer.replace('"D-02"', '"D-99"'),
-                answer.replace('["F-DESTINO"]', '["F-OTRO"]'),
-            ):
-                chat.ask.return_value = invalid
-                response = await self.async_client.post(
-                    "/api/chat", {"message": "Nos movieron a D-02"}, content_type="application/json",
-                )
-                self.assertEqual(response.status_code, 422)
-            chat.ask.return_value = answer
-            for message in ("Nos movieron al punto 3", "Nos movieron al punto 20", "Cambió la oficina 2"):
-                response = await self.async_client.post(
-                    "/api/chat", {"message": message}, content_type="application/json",
-                )
-                self.assertEqual(response.status_code, 422, message)
-            proposals = []
-            for destination in ("D-02", "D02", "d 02", "punto 2"):
-                response = await self.async_client.post(
-                    "/api/chat", {"message": f"Nos movieron a {destination}"}, content_type="application/json",
-                )
-                self.assertEqual(response.status_code, 200, destination)
-                self.assertNotIn("<propuesta>", response.json()["text"])
-                self.assertEqual(response.json()["ats_target"], "paso-9")
-                proposals.append(response.json()["proposal"])
-        first, second, stale, _ = proposals
+    def change(self, step="paso-9", quote="Confirmar terreno.", **extra):
+        return {"step": step, "after": f"Queda por verificar {step}.", "check": "¿Está bien?", "quote": quote, **extra}
+
+    async def report(self, message, changes, site=None, reason="Cambió algo."):
+        block = json.dumps({"site": site, "reason": reason, "changes": changes})
+        ask = AsyncMock(return_value=f"¿Lo actualizo? <propuesta>{block}</propuesta>")
+        with patch("hse.urls.chat", SimpleNamespace(ask=ask)):
+            return await self.async_client.post("/api/chat", {"message": message}, content_type="application/json")
+
+    async def send(self, path, **payload):
+        return await self.async_client.post(f"/api/work/W-01/{path}", payload, content_type="application/json")
+
+    async def test_changes_are_checked_against_the_ats_and_the_message(self):
+        await self.prepare_change()
+        for changes, site, message in (
+            ([self.change("paso-7")], None, "Cambió el malacate"),
+            ([self.change(quote="Frase inventada.")], None, "Cambió el malacate"),
+            ([self.change(), self.change()], None, "Cambió el malacate"),
+            ([], None, "Cambió el malacate"),
+            ([self.change(after="")], None, "Cambió el malacate"),
+            ([self.change()], "D-99", "Nos movieron a D-02"),
+            ([self.change()], "D-02", "Nos movieron al punto 20"),
+            ([self.change()], "D-02", "Cambió la oficina 2"),
+            ([self.change()], "Playa norte", "Nos movieron a la playa sur"),
+        ):
+            self.assertEqual((await self.report(message, changes, site)).status_code, 422, (changes, site, message))
+        for site, place in (
+            ("D-02", "D-02"), ("D-02", "D02"), ("D-02", "d 02"), ("D-02", "punto 2"), ("Playa norte", "la playa norte"),
+        ):
+            response = await self.report(f"Nos movieron a {place}", [self.change()], site)
+            self.assertEqual(response.status_code, 200, place)
+            self.assertEqual(response.json()["proposal"]["site"], site)
+        self.assertEqual(response.json()["ats_target"], "paso-9")
+
+    async def test_a_change_can_touch_a_section(self):
+        await self.prepare_change()
+        response = (await self.report("Hay viento", [self.change("criterios-de-detencion", "Suspender por viento.")])).json()
+        self.assertEqual(response["text"], "Cambia 1 parte del ATS. ¿La actualizo así?")
+        self.assertEqual(response["proposal"]["changes"][0]["title"], "Criterios de detención")
+
+    async def test_a_change_can_touch_several_steps_and_is_decided_once(self):
+        await self.prepare_change()
+        changes = [self.change("paso-4", "Usar puntos aptos."), self.change(quote="Delimitar. Frase inventada."), self.change("criterios-de-detencion", "Inventada.")]
+        proposals = [(await self.report("Cambió el malacate", changes)).json()["proposal"] for _ in range(3)]
+        first, second, stale = proposals
+        self.assertEqual([item["quote"] for item in second["changes"]], ["Usar puntos aptos.", "Delimitar."])
+        self.assertEqual([item["before"] for item in second["changes"]], ["", "Revisado en D-01."])
         reloaded = (await self.async_client.get("/api/work/W-01")).json()
         self.assertEqual(reloaded["pending_proposals"], proposals[::-1])
-        self.assertEqual(second["before"], "Revisar D-01")
-        self.assertEqual(second["previous_site"], "D-01")
-        self.assertIsNone(second["ats_quote"])
-        self.assertEqual(second["sources"][0]["code"], "F-DESTINO")
-        url = "/api/work/W-01/decisions"
-        rejected = {"proposal_id": first["id"], "decision": "rejected"}
-        self.assertEqual((await self.async_client.post(url, rejected, content_type="application/json")).status_code, 200)
+        for _ in range(2):
+            self.assertEqual((await self.send("decisions", proposal_id=first["id"], decision="rejected")).status_code, 200)
         self.assertEqual(await AtsVersion.objects.acount(), 1)
-        verification_url = f"/api/work/W-01/verifications/{check.pk}"
-        verification = {"state": "verified", "checked_by": "Operadora demo", "evidence": "Terreno y apoyos revisados."}
-        invalid = {**verification, "checked_by": " "}
-        self.assertEqual((await self.async_client.post(
-            verification_url, invalid, content_type="application/json",
-        )).status_code, 400)
-        self.assertEqual((await self.async_client.post(
-            verification_url, {**verification, "state": "failed", "evidence": " "}, content_type="application/json",
-        )).status_code, 400)
+        for edits in ({"paso-1": "Otro paso"}, {"paso-4": " "}, "texto"):
+            response = await self.send("decisions", proposal_id=second["id"], decision="edited", after=edits)
+            self.assertEqual(response.status_code, 400)
         for _ in range(2):
-            self.assertEqual((await self.async_client.post(
-                verification_url, verification, content_type="application/json",
-            )).status_code, 200)
-        self.assertEqual((await self.async_client.post(
-            verification_url, {**verification, "state": "failed"}, content_type="application/json",
-        )).status_code, 409)
-        current = (await self.async_client.get("/api/work/W-01")).json()["verifications"][0]
-        self.assertEqual(current["state"], "verified")
-        self.assertEqual(current["checked_by"], "Operadora demo")
-        self.assertTrue(current["checked_at"])
-
-        edit = {"proposal_id": second["id"], "decision": "edited", "after": "Inspeccionar D-02"}
-        for _ in range(2):
-            self.assertEqual((await self.async_client.post(url, edit, content_type="application/json")).status_code, 200)
-        self.assertEqual(await AtsVersion.objects.acount(), 2)
-        self.assertEqual((await self.async_client.post(
-            url, {"proposal_id": stale["id"], "decision": "accepted"}, content_type="application/json",
-        )).status_code, 409)
+            response = await self.send(
+                "decisions", proposal_id=second["id"], decision="edited", after={"paso-4": "Mirar el malacate."},
+            )
+            self.assertEqual(response.json(), {"decision": "edited", "version": 2})
+        self.assertEqual((await self.send("decisions", proposal_id=second["id"], decision="rejected")).status_code, 409)
+        self.assertEqual((await self.send("decisions", proposal_id=stale["id"], decision="accepted")).status_code, 409)
         result = (await self.async_client.get("/api/work/W-01")).json()
-        self.assertEqual(result["pending_proposals"], [])
-        self.assertEqual(result["ats_reference"]["markdown"], markdown)
-        for number in (1, 2):
-            reference = await self.async_client.get(f"/api/work/W-01/ats-reference?revision={number}")
-            self.assertEqual(reference.json()["markdown"], markdown)
-        self.assertEqual(await AtsReference.objects.acount(), 1)
-        self.assertIn(markdown, chat.ask.call_args.args[0])
-        self.assertEqual(result["site"], "D-02")
-        self.assertEqual(result["version"]["number"], 2)
-        self.assertEqual(result["version"]["steps"][0], base.steps[0])
-        self.assertEqual(result["version"]["steps"][1]["description"], edit["after"])
-        self.assertEqual(result["verifications"][0]["site"], "D-02")
-        self.assertEqual(result["verifications"][0]["state"], "pending")
-        self.assertEqual(result["verifications"][0]["checked_by"], "")
-        self.assertEqual((await self.async_client.post(
-            verification_url, {**verification, "state": "failed"}, content_type="application/json",
-        )).status_code, 409)
-        history = (await self.async_client.get("/api/work/W-01?revision=1")).json()
-        self.assertEqual(history["site"], "D-01")
-        self.assertEqual(history["verifications"], [current])
-        self.assertEqual(history["ats_reference"]["markdown"], markdown)
+        self.assertEqual(result["version"]["steps"], [
+            {"id": "paso-4", "description": "Mirar el malacate."},
+            {"id": "paso-9", "description": "Queda por verificar paso-9."},
+        ])
+        self.assertEqual([check["step_id"] for check in result["verifications"]], ["paso-4", "paso-9"])
+        self.assertEqual((result["site"], result["state"], result["pending_proposals"]), ("D-01", "pending", []))
 
+    async def test_results_belong_to_the_place_where_they_were_checked(self):
+        check = await self.prepare_change()
+        path, result = f"verifications/{check.pk}", {"state": "verified", "checked_by": "Operadora demo", "evidence": "Firme."}
+        self.assertEqual((await self.send(path, **{**result, "checked_by": " "})).status_code, 400)
+        self.assertEqual((await self.send(path, **{**result, "state": "failed", "evidence": " "})).status_code, 400)
+        for _ in range(2):
+            self.assertEqual((await self.send(path, **result)).status_code, 200)
+        self.assertEqual((await self.send(path, **{**result, "state": "failed"})).status_code, 409)
+        # Un cambio de equipo conserva lo revisado en el mismo lugar.
+        equipment = (await self.report("Cambió el malacate", [self.change("paso-4", "Cable sin tensión.")])).json()["proposal"]
+        await self.send("decisions", proposal_id=equipment["id"], decision="accepted")
+        states = {item["step_id"]: item["state"] for item in (await self.async_client.get("/api/work/W-01")).json()["verifications"]}
+        self.assertEqual(states, {"paso-9": "verified", "paso-4": "pending"})
+        # Un cambio de lugar no, aunque la propuesta no nombre ese paso.
+        moved = (await self.report("Vamos a D-02", [self.change("paso-4", "Cable sin tensión.")], "D-02")).json()["proposal"]
+        self.assertEqual(moved["previous_site"], "D-01")
+        await self.send("decisions", proposal_id=moved["id"], decision="accepted")
+        current = (await self.async_client.get("/api/work/W-01")).json()
+        self.assertEqual({(item["site"], item["state"], item["checked_by"]) for item in current["verifications"]}, {("D-02", "pending", "")})
+        self.assertEqual((await self.send(path, **{**result, "state": "failed"})).status_code, 409)
+        history = (await self.async_client.get("/api/work/W-01?revision=1")).json()
+        self.assertEqual((history["site"], history["state"]), ("D-01", "verified"))
 
 
 class AgentChatTests(SimpleTestCase):

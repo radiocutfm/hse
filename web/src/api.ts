@@ -1,16 +1,15 @@
 export type Source = { code: string; title: string; revision: string; text: string };
 
+export type Change = { step: string; title: string; before: string; after: string; quote: string };
+
+// Un cambio informado puede tocar varios pasos. Se decide todo junto.
 export type Proposal = {
   id: number;
   version: number;
-  title: string;
-  site: string;
-  previous_site: string | null;
-  before: string;
-  after: string;
   reason: string;
-  ats_quote: string | null;
-  sources: Source[];
+  site: string;
+  previous_site: string;
+  changes: Change[];
 };
 
 export type Verification = {
@@ -30,8 +29,9 @@ export type Work = {
   code: string;
   task: string;
   site: string;
+  state: Verification["state"] | null;
   scope: string;
-  version: { number: number; steps: { id: string; title: string; description: string }[] } | null;
+  version: { number: number; steps: { id: string; description: string }[] } | null;
   observations: { kind: string; description: string }[];
   verifications: Verification[];
   sources: Source[];

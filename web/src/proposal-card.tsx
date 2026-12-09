@@ -1,29 +1,47 @@
-import { useState } from "react";
-import { post, sourceBody, type Proposal, type Source, type Work } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { post, type Proposal, type Source, type Work } from "./api";
 import { VerificationStub } from "./verification";
 
-export type OpenSource = (source: Source, quote?: string) => void;
+export type OpenSource = (source: Source) => void;
 
-export function ProposalCard({ proposal, workCode, work, onSave, onShowAts, onOpenSource }: {
+export function ProposalCard({ proposal, workCode, work, onSave, onShowAts }: {
   proposal: Proposal;
   workCode: string;
   work?: Work;
-  onSave: (revision?: number) => void;
-  onShowAts: () => void;
-  onOpenSource: OpenSource;
+  onSave: (revision?: number, step?: string) => void;
+  onShowAts: (step: string) => void;
 }) {
-  const [edit, setEdit] = useState<string | null>(null);
+  const [edits, setEdits] = useState<Record<string, string> | null>(null);
   const [saving, setSaving] = useState(false);
   const [outcome, setOutcome] = useState<number | "rejected" | null>(null);
   const [error, setError] = useState("");
+  const { changes } = proposal;
+  const single = changes.length === 1;
+  const ticket = useRef<HTMLElement>(null);
+
+  // El ticket crece con lo que falta verificar y con el formulario: se mantiene a la vista.
+  useEffect(() => {
+    const element = ticket.current;
+    const viewport = element?.closest(".viewport");
+    if (!element || !viewport) return;
+    const observer = new ResizeObserver(() => {
+      const footer = viewport.querySelector(".thread-footer")?.getBoundingClientRect().height ?? 0;
+      const { top, bottom } = element.getBoundingClientRect();
+      const view = viewport.getBoundingClientRect();
+      const hidden = Math.min(bottom + 12 - (view.bottom - footer), top - 12 - view.top);
+      if (hidden > 0) viewport.scrollBy({ top: hidden });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [outcome]);
 
   async function decide(decision: "accepted" | "edited" | "rejected") {
     setSaving(true);
     setError("");
     try {
-      const result = await post(`/api/work/${workCode}/decisions`, { proposal_id: proposal.id, decision, after: edit });
+      const result = await post(`/api/work/${workCode}/decisions`, { proposal_id: proposal.id, decision, after: edits });
       setOutcome(decision === "rejected" ? "rejected" : result.version);
-      onSave(decision === "rejected" ? undefined : result.version);
+      onSave(decision === "rejected" ? undefined : result.version, changes[0].step);
     } catch (error) {
       setError(error instanceof Error ? error.message : "No se pudo guardar la decisión.");
     } finally {
@@ -41,29 +59,34 @@ export function ProposalCard({ proposal, workCode, work, onSave, onShowAts, onOp
   }
   if (outcome !== null) {
     const current = work?.version?.number;
-    const verification = current === outcome
-      ? work?.verifications.find((item) => item.step_id === "destino" && item.site === proposal.site)
-      : undefined;
+    const checks = current === outcome
+      ? work!.verifications.filter((item) => changes.some((change) => change.step === item.step_id)) : [];
     return (
-      <section className="ticket" aria-label="Cambio aceptado">
+      <section className="ticket" ref={ticket} aria-label="Cambio aceptado">
         <div className="ticket-main">
           <h3 role="status">
             <svg aria-hidden="true" viewBox="0 0 40 40"><circle cx="20" cy="20" r="20" /><path d="M11 21l6 6 12-13" /></svg>
             ¡Cambio aceptado!
           </h3>
-          <p className="route">
-            {proposal.previous_site && <>
-              <s>{proposal.previous_site}</s>
-              <svg role="img" aria-label="pasa a" viewBox="0 0 44 20"><path d="M2 10h39M33 2l8 8-8 8" /></svg>
-            </>}
-            <strong>{proposal.site}</strong>
-          </p>
+          {proposal.site ? (
+            <p className="route">
+              {proposal.previous_site && <>
+                <s>{proposal.previous_site}</s>
+                <svg role="img" aria-label="pasa a" viewBox="0 0 44 20"><path d="M2 10h39M33 2l8 8-8 8" /></svg>
+              </>}
+              <strong className={proposal.site.length > 6 ? "long" : ""}>{proposal.site}</strong>
+            </p>
+          ) : <p className="ticket-reason">{proposal.reason}</p>}
           <div className="ticket-foot">
             <span>ATS revisión {outcome} guardada</span>
-            <button className="link" type="button" onClick={onShowAts}>Ver en el ATS</button>
+            <button className="link" type="button" onClick={() => onShowAts(changes[0].step)}>Ver en el ATS</button>
           </div>
         </div>
-        {work && verification && <VerificationStub key={verification.id} item={verification} workCode={work.code} onSave={() => onSave()} />}
+        {work && checks.map((item) => (
+          <VerificationStub key={item.id} item={item} workCode={workCode} onSave={() => onSave()}
+            title={single && proposal.site ? `Ahora falta verificar ${proposal.site}`
+              : work.ats_reference?.targets[item.step_id] ?? "Ahora falta verificar"} />
+        ))}
         {current !== undefined && current > outcome && (
           <p className="stub replaced">La revisión {current} reemplazó este cambio.</p>
         )}
@@ -71,36 +94,33 @@ export function ProposalCard({ proposal, workCode, work, onSave, onShowAts, onOp
     );
   }
 
-  const [source, ...others] = proposal.sources;
-  const sourceQuote = source && sourceBody(source).match(/^.*?\.(?=\s|$)/s)?.[0];
   return (
     <section className="proposal" aria-label="Propuesta de cambio del ATS">
-      <h3>{work?.ats_reference?.targets["paso-9"] ?? proposal.title}</h3>
-      <s>{proposal.before}</s>
-      {edit === null
-        ? <p className="after">{proposal.after}</p>
-        : <textarea aria-label="Texto revisado" value={edit} rows={2} maxLength={2000} disabled={saving}
-            onChange={(event) => setEdit(event.target.value)} />}
-      <figure>
-        <p><strong>Por qué:</strong> {proposal.reason}</p>
-        {proposal.ats_quote
-          ? <>
-            <blockquote><mark>«{proposal.ats_quote}»</mark></blockquote>
-            <figcaption><button className="link" type="button" onClick={onShowAts}>Fuente: este ATS, paso 9</button></figcaption>
-          </>
-          : source && <>
-            {sourceQuote && <blockquote><mark>«{sourceQuote}»</mark></blockquote>}
-            <figcaption><SourceLinks sources={[source, ...others]} quote={sourceQuote} onOpen={onOpenSource} /></figcaption>
-          </>}
-      </figure>
+      <p><strong>Por qué:</strong> {proposal.reason}</p>
+      {changes.map((change) => (
+        <div className="change" key={change.step}>
+          <h3>{change.title}</h3>
+          {change.before && <s>{change.before}</s>}
+          {edits === null
+            ? <p className="after">{change.after}</p>
+            : <textarea aria-label={`Texto revisado, ${change.title}`} value={edits[change.step]} rows={2} maxLength={2000} disabled={saving}
+                onChange={(event) => setEdits({ ...edits, [change.step]: event.target.value })} />}
+          {change.quote && <blockquote><mark>«{change.quote}»</mark></blockquote>}
+          <button className="link" type="button" onClick={() => onShowAts(change.step)}>
+            Fuente: este ATS{change.step.startsWith("paso-") && `, paso ${change.step.slice(5)}`}
+          </button>
+        </div>
+      ))}
       <div className="actions">
-        {edit === null ? <>
-          <button type="button" className="btn btn-primary" disabled={saving} onClick={() => decide("accepted")}>Aceptar</button>
-          <button type="button" className="btn" disabled={saving} onClick={() => setEdit(proposal.after)}>Editar</button>
+        {edits === null ? <>
+          <button type="button" className="btn btn-primary" disabled={saving} onClick={() => decide("accepted")}>{single ? "Aceptar" : "Aceptar todo"}</button>
+          <button type="button" className="btn" disabled={saving}
+            onClick={() => setEdits(Object.fromEntries(changes.map((change) => [change.step, change.after])))}>Editar</button>
           <button type="button" className="btn" disabled={saving} onClick={() => decide("rejected")}>Rechazar</button>
         </> : <>
-          <button type="button" className="btn btn-primary" disabled={saving || !edit.trim()} onClick={() => decide("edited")}>Guardar edición</button>
-          <button type="button" className="btn" disabled={saving} onClick={() => setEdit(null)}>Cancelar</button>
+          <button type="button" className="btn btn-primary" disabled={saving || Object.values(edits).some((text) => !text.trim())}
+            onClick={() => decide("edited")}>Guardar edición</button>
+          <button type="button" className="btn" disabled={saving} onClick={() => setEdits(null)}>Cancelar</button>
         </>}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
@@ -108,11 +128,9 @@ export function ProposalCard({ proposal, workCode, work, onSave, onShowAts, onOp
   );
 }
 
-// `quote` corresponde a la primera fuente de la lista.
-export function SourceLinks({ sources, quote, onOpen }: { sources: Source[]; quote?: string; onOpen: OpenSource }) {
-  return sources.map((source, index) => (
-    <button key={source.code} className="link source-link" type="button"
-      onClick={() => onOpen(source, index === 0 ? quote : undefined)}>
+export function SourceLinks({ sources, onOpen }: { sources: Source[]; onOpen: OpenSource }) {
+  return sources.map((source) => (
+    <button key={source.code} className="link source-link" type="button" onClick={() => onOpen(source)}>
       Fuente: {source.title}
     </button>
   ));

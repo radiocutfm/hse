@@ -89,7 +89,8 @@ mark { padding: 2px 4px; border-radius: 6px; color: inherit; background: var(--q
 /* ATS */
 .ats { flex: 1 1 0; min-height: 0; padding: 12px; overflow-y: auto; font-size: 17px; line-height: 1.4; }
 .ats section { padding-bottom: 4px; border-radius: 22px; }
-.ats section > :not(ol), .ats > p { margin: 12px 20px; }
+.ats section > .state-tag { margin-left: 20px; }
+.ats section > :not(ol, .state-tag), .ats > p { margin: 12px 20px; }
 .ats section:focus { outline: 0; }
 .ats section.selected, .ats:not(.has-proposal) li.selected { background: var(--highlight); }
 .selected .ats-table th { background: none; }
@@ -100,16 +101,16 @@ mark { padding: 2px 4px; border-radius: 6px; color: inherit; background: var(--q
 .steps li:focus { outline: 0; }
 .step-number { display: grid; flex-shrink: 0; place-items: center; width: 36px; height: 36px; border-radius: 18px; background: var(--ground); font-size: 18px; font-weight: 700; }
 .steps h4 { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 36px; font-size: 21px; }
-.destination h4 { margin-bottom: 6px; font-size: 26px; }
+.steps h4:has(.state-tag), .marked h4 { margin-bottom: 6px; font-size: 26px; }
 .step-details { display: grid; justify-items: start; gap: 8px; margin-top: 8px; }
 .step-details s { color: var(--dim); font-size: 18px; }
 .step-details .after, .step-details .result { color: var(--blue); font: 700 26px/1.2 var(--display); }
 .step-details .result.failed { color: var(--failed); }
-.step-details .current { font-size: 20px; font-weight: 600; }
-.step-details .stub { width: min(100%, 440px); }
-.has-proposal .destination { background: var(--highlight); }
-:is(.has-proposal, .has-change) .destination .step-number { color: white; background: var(--blue); }
-.has-proposal li:not(.destination) { color: var(--dim); }
+
+
+.has-proposal .marked { background: var(--highlight); }
+.steps li:is(.marked, :has(.step-details)) .step-number { color: white; background: var(--blue); }
+.has-proposal li:not(.marked) { color: var(--dim); }
 .ats-table { overflow-x: auto; }
 .ats-table table { width: 100%; border-collapse: collapse; }
 .ats-table th, .ats-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
@@ -155,11 +156,11 @@ mark { padding: 2px 4px; border-radius: 6px; color: inherit; background: var(--q
 /* Propuesta */
 .proposal { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; padding: 16px 18px 18px; border-radius: 24px; box-shadow: inset 0 0 0 3px var(--blue); }
 .proposal h3, .rejected-card h3 { font-size: 21px; }
-.proposal > s { color: var(--dim); font-size: 18px; line-height: 1.3; }
+.change { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: 100%; padding: 14px; border-radius: 16px; background: var(--soft); font-size: 18px; line-height: 1.35; }
+.change .link { min-height: 36px; }
+.change s { color: var(--dim); font-size: 18px; line-height: 1.3; }
 .proposal .after { color: var(--blue); font-size: 21px; font-weight: 700; line-height: 1.3; }
 .proposal textarea { width: 100%; padding: 10px 14px; border: 2px solid var(--blue); border-radius: 16px; font-weight: 600; resize: vertical; }
-.proposal figure { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px 4px; border-radius: 14px; background: var(--soft); font-size: 18px; line-height: 1.35; }
-.proposal figure p { margin: 0; }
 .rejected-card { margin-top: 12px; padding: 16px 18px; border-radius: 24px; background: var(--soft); }
 
 /* Cambio aceptado y talón de verificación */
@@ -171,7 +172,9 @@ mark { padding: 2px 4px; border-radius: 6px; color: inherit; background: var(--q
 .route { display: flex; align-items: center; gap: 14px; margin: 0; font-family: var(--display); line-height: 1; }
 .route s { color: #c9d8ff; font-size: 30px; font-weight: 600; }
 .route svg { width: 44px; fill: none; stroke: white; stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round; }
+.ticket-reason { margin: 0; font: 700 30px/1.15 var(--display); }
 .route strong { font-size: 58px; font-weight: 800; letter-spacing: -.02em; }
+.route strong.long { font-size: 34px; }
 .ticket-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; font-size: 18px; }
 .ticket-foot .link { color: white; }
 .ticket :focus-visible { outline-color: currentColor; }
@@ -182,7 +185,11 @@ mark { padding: 2px 4px; border-radius: 6px; color: inherit; background: var(--q
 .stub.replaced { color: var(--ink); background: var(--blue-soft); }
 .stub .muted { color: inherit; }
 .stub h3 { display: flex; align-items: center; gap: 12px; font-size: 25px; }
+.leading .stub + .stub { margin-top: 10px; }
+.stub p, .message .stub p { margin: 0; }
 .ticket .stub { border-radius: 0; }
+.ticket .stub + .stub { border-top: 2px dashed rgb(18 38 58 / .35); }
+.ticket .stub + .stub::before, .ticket .stub + .stub::after { display: none; }
 .ticket .stub::before, .ticket .stub::after { content: ""; position: absolute; top: -11px; width: 22px; height: 22px; border-radius: 11px; background: white; }
 .ticket .stub::before { left: -11px; }
 .ticket .stub::after { right: -11px; }
