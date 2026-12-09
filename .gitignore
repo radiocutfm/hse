@@ -3,6 +3,11 @@ __pycache__/
 *.pyc
 *.egg-info/
 /.local/
-/knowledge/_build/
+/knowledge/*
+!/knowledge/LENS.md
+!/knowledge/conf.py
+!/knowledge/index.md
+!/knowledge/pileta.md
+/data/
 /web/dist/
 /web/node_modules/

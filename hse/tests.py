@@ -1,13 +1,17 @@
+from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from acp import text_block
 from acp.schema import AgentMessageChunk, ToolCallStart
+from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TestCase
 
 from .agent import AgentChat
-from .models import AtsVersion, SourceFragment, Work
+from .demo import FRAGMENTS, seed
+from .models import AtsReference, AtsVersion, SourceFragment, Verification, Work
 
 
 class DemoApiTests(TestCase):
@@ -27,20 +31,185 @@ class DemoApiTests(TestCase):
         self.assertEqual(result["version"]["number"], 1)
         self.assertEqual([source["code"] for source in result["sources"]], ["F-DESTINO"])
 
+    def test_startup_pins_ats_reference_to_current_revision(self):
+        original = "# Condiciones previas\n\n# Emergencias\n"
+        AtsVersion.objects.create(work_id="W-01", number=2, recorded_by="demo")
+        with TemporaryDirectory() as directory, patch("hse.demo.Lens.open") as lens:
+            lens.return_value.read.return_value = " ".join(FRAGMENTS)
+            path = Path(directory) / "ats.md"
+            path.write_text("---\ntitle: ATS\n---\n" + original)
+            seed(None, reference_path=path)
+            path.write_text("# Otro documento\n")
+            seed(None, reference_path=path)
+            path.unlink()
+            seed(None, reference_path=path)
+            response = self.client.get("/api/work/W-01/ats-reference")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["markdown"], original)
+            self.assertEqual(response.json()["targets"]["paso-9"], "9. Preparar destino")
+            self.assertEqual(self.client.get("/api/work/W-01").json()["ats_reference"], response.json())
+            self.assertEqual(self.client.get("/api/work/W-01/ats-reference?revision=1").status_code, 404)
+
+    def test_admin_shows_saved_ats_as_read_only(self):
+        reference = AtsReference.objects.create(digest="a" * 64, markdown="# ATS de ejemplo")
+        AtsVersion.objects.filter(work_id="W-01").update(reference=reference)
+        self.client.force_login(get_user_model().objects.create_superuser("admin-demo"))
+        self.assertContains(self.client.get("/admin/"), "ATS completos")
+        self.assertContains(self.client.get(f"/admin/hse/atsreference/{reference.pk}/change/"), "ATS de ejemplo")
+        self.assertEqual(self.client.get("/admin/hse/atsreference/add/").status_code, 403)
+
     async def test_agent_reference_must_belong_to_the_work(self):
-        ask = AsyncMock(return_value="Revisá el destino [F-DESTINO].")
+        ask = AsyncMock(return_value="Revisá el destino [F-DESTINO]. [ATS:paso-9]")
         with patch("hse.urls.chat", SimpleNamespace(ask=ask)):
             accepted = await self.async_client.post(
                 "/api/chat", {"message": "Cambió el destino."}, content_type="application/json",
             )
             self.assertEqual(accepted.status_code, 200)
             self.assertEqual([source["code"] for source in accepted.json()["sources"]], ["F-DESTINO"])
+            self.assertEqual(accepted.json()["ats_target"], "paso-9")
+            self.assertNotIn("[ATS:", accepted.json()["text"])
+            ask.return_value = "Revisá el documento. [ATS:inexistente]"
+            unknown = await self.async_client.post(
+                "/api/chat", {"message": "¿Dónde está?"}, content_type="application/json",
+            )
+            self.assertIsNone(unknown.json()["ats_target"])
+            self.assertNotIn("[ATS:", unknown.json()["text"])
             self.assertNotIn("F-OTRO", ask.call_args.args[0])
             ask.return_value = "Consultá [F-OTRO]."
             rejected = await self.async_client.post(
                 "/api/chat", {"message": "Cambió el destino."}, content_type="application/json",
             )
             self.assertEqual(rejected.status_code, 422)
+
+    async def test_proposal_keeps_cited_source_after_it_changes(self):
+        base = await AtsVersion.objects.aget(work_id="W-01", number=1)
+        base.steps = [{"id": "destino", "title": "Preparar destino", "description": "Revisar D-01"}]
+        await base.asave(update_fields=["steps"])
+        answer = (
+            'Revisá el destino. [F-DESTINO]\n'
+            '<propuesta>{"site":"D-02","after":"Revisar terreno y apoyos en D-02.",'
+            '"reason":"Cambió el lugar.","source_ids":["F-DESTINO"]}</propuesta>'
+        )
+        with patch("hse.urls.chat", SimpleNamespace(ask=AsyncMock(return_value=answer))):
+            first = await self.async_client.post(
+                "/api/chat", {"message": "Nos movieron a D-02"}, content_type="application/json",
+            )
+            self.assertEqual(first.status_code, 200)
+            original = first.json()["proposal"]["sources"]
+            await SourceFragment.objects.filter(pk="F-DESTINO").aupdate(
+                title="Fundamento actualizado", revision="DEMO-2", text="Texto nuevo.",
+            )
+            reloaded = (await self.async_client.get("/api/work/W-01")).json()
+            self.assertEqual(reloaded["pending_proposals"][0]["sources"], original)
+            self.assertEqual(reloaded["sources"][0]["revision"], "DEMO-2")
+            second = await self.async_client.post(
+                "/api/chat", {"message": "Nos movieron a D-02"}, content_type="application/json",
+            )
+            self.assertEqual(second.status_code, 200)
+            self.assertEqual(second.json()["proposal"]["sources"][0]["text"], "Texto nuevo.")
+            self.assertEqual(second.json()["proposal"]["sources"][0]["revision"], "DEMO-2")
+
+    async def test_destination_proposals_are_validated_and_decided_once(self):
+        base = await AtsVersion.objects.aget(work_id="W-01", number=1)
+        base.steps = [
+            {"id": "carga", "title": "Carga", "description": "Conservar"},
+            {"id": "destino", "title": "Preparar destino", "description": "Revisar D-01"},
+        ]
+        markdown = "# ATS completo de la cuadrilla"
+        base.reference = await AtsReference.objects.acreate(
+            digest=sha256(markdown.encode()).hexdigest(), markdown=markdown,
+        )
+        await base.asave(update_fields=["steps", "reference"])
+        check = await Verification.objects.acreate(
+            version=base, step_id="destino", site="D-01",
+        )
+        answer = (
+            'Revisá el destino. [F-DESTINO]\n'
+            '<propuesta>{"site":"D-02","after":"Revisar terreno y apoyos en D-02.",'
+            '"reason":"Cambió el punto de descarga.","source_ids":["F-DESTINO"]}</propuesta>'
+        )
+        with patch("hse.urls.chat", SimpleNamespace(ask=AsyncMock())) as chat:
+            for invalid in (
+                answer.replace('"D-02"', '"D-99"'),
+                answer.replace('["F-DESTINO"]', '["F-OTRO"]'),
+            ):
+                chat.ask.return_value = invalid
+                response = await self.async_client.post(
+                    "/api/chat", {"message": "Nos movieron a D-02"}, content_type="application/json",
+                )
+                self.assertEqual(response.status_code, 422)
+            chat.ask.return_value = answer
+            for message in ("Nos movieron al punto 3", "Nos movieron al punto 20", "Cambió la oficina 2"):
+                response = await self.async_client.post(
+                    "/api/chat", {"message": message}, content_type="application/json",
+                )
+                self.assertEqual(response.status_code, 422, message)
+            proposals = []
+            for destination in ("D-02", "D02", "d 02", "punto 2"):
+                response = await self.async_client.post(
+                    "/api/chat", {"message": f"Nos movieron a {destination}"}, content_type="application/json",
+                )
+                self.assertEqual(response.status_code, 200, destination)
+                self.assertNotIn("<propuesta>", response.json()["text"])
+                self.assertEqual(response.json()["ats_target"], "paso-9")
+                proposals.append(response.json()["proposal"])
+        first, second, stale, _ = proposals
+        reloaded = (await self.async_client.get("/api/work/W-01")).json()
+        self.assertEqual(reloaded["pending_proposals"], proposals[::-1])
+        self.assertEqual(second["before"], "Revisar D-01")
+        self.assertEqual(second["sources"][0]["code"], "F-DESTINO")
+        url = "/api/work/W-01/decisions"
+        rejected = {"proposal_id": first["id"], "decision": "rejected"}
+        self.assertEqual((await self.async_client.post(url, rejected, content_type="application/json")).status_code, 200)
+        self.assertEqual(await AtsVersion.objects.acount(), 1)
+        verification_url = f"/api/work/W-01/verifications/{check.pk}"
+        verification = {"state": "verified", "checked_by": "Operadora demo", "evidence": "Terreno y apoyos revisados."}
+        invalid = {**verification, "checked_by": " "}
+        self.assertEqual((await self.async_client.post(
+            verification_url, invalid, content_type="application/json",
+        )).status_code, 400)
+        for _ in range(2):
+            self.assertEqual((await self.async_client.post(
+                verification_url, verification, content_type="application/json",
+            )).status_code, 200)
+        self.assertEqual((await self.async_client.post(
+            verification_url, {**verification, "state": "failed"}, content_type="application/json",
+        )).status_code, 409)
+        current = (await self.async_client.get("/api/work/W-01")).json()["verifications"][0]
+        self.assertEqual(current["state"], "verified")
+        self.assertEqual(current["checked_by"], "Operadora demo")
+        self.assertTrue(current["checked_at"])
+
+        edit = {"proposal_id": second["id"], "decision": "edited", "after": "Inspeccionar D-02"}
+        for _ in range(2):
+            self.assertEqual((await self.async_client.post(url, edit, content_type="application/json")).status_code, 200)
+        self.assertEqual(await AtsVersion.objects.acount(), 2)
+        self.assertEqual((await self.async_client.post(
+            url, {"proposal_id": stale["id"], "decision": "accepted"}, content_type="application/json",
+        )).status_code, 409)
+        result = (await self.async_client.get("/api/work/W-01")).json()
+        self.assertEqual(result["pending_proposals"], [])
+        self.assertEqual(result["ats_reference"]["markdown"], markdown)
+        for number in (1, 2):
+            reference = await self.async_client.get(f"/api/work/W-01/ats-reference?revision={number}")
+            self.assertEqual(reference.json()["markdown"], markdown)
+        self.assertEqual(await AtsReference.objects.acount(), 1)
+        self.assertNotIn(markdown, chat.ask.call_args.args[0])
+        self.assertEqual(result["site"], "D-02")
+        self.assertEqual(result["version"]["number"], 2)
+        self.assertEqual(result["version"]["steps"][0], base.steps[0])
+        self.assertEqual(result["version"]["steps"][1]["description"], edit["after"])
+        self.assertEqual(result["verifications"][0]["site"], "D-02")
+        self.assertEqual(result["verifications"][0]["state"], "pending")
+        self.assertEqual(result["verifications"][0]["checked_by"], "")
+        self.assertEqual((await self.async_client.post(
+            verification_url, {**verification, "state": "failed"}, content_type="application/json",
+        )).status_code, 409)
+        history = (await self.async_client.get("/api/work/W-01?revision=1")).json()
+        self.assertEqual(history["site"], "D-01")
+        self.assertEqual(history["verifications"], [current])
+        self.assertEqual(history["ats_reference"]["markdown"], markdown)
+
 
 
 class AgentChatTests(SimpleTestCase):

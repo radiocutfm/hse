@@ -1,10 +1,14 @@
+from hashlib import sha256
+
 from django.db import transaction
 from django.utils import timezone
 from sphinx_lens import Lens
 
-from .models import AtsVersion, Observation, SourceFragment, Verification, Work
+from .models import AtsReference, AtsVersion, Observation, SourceFragment, Verification, Work
+from .settings import ROOT
 
 WORK_CODE = "W-01"
+ATS_REFERENCE_PATH = ROOT / "knowledge" / "ats-asc-pileta-general.md"
 FRAGMENTS = {
     "F-DESTINO": ("Preparación del destino", "pileta#preparacion-del-destino"),
     "F-PREVIAS": ("Datos para el borrador", "pileta#datos-para-el-borrador"),
@@ -13,7 +17,7 @@ FRAGMENTS = {
 
 
 @transaction.atomic
-def seed(index):
+def seed(index, reference_path=ATS_REFERENCE_PATH):
     lens = Lens.open(index)
     work, _ = Work.objects.get_or_create(
         code=WORK_CODE,
@@ -40,7 +44,7 @@ def seed(index):
             "steps": [
                 {"id": "carga", "title": "Preparar carga", "description": "Identificar equipo y datos pendientes."},
                 {"id": "traslado", "title": "Traslado", "description": "Registrar el destino y el equipo asignado."},
-                {"id": "destino", "title": "Preparar destino", "description": "Queda por verificar terreno y apoyos en D-01."},
+                {"id": "destino", "title": "Preparar destino", "site": "D-01", "description": "Queda por verificar terreno y apoyos en D-01."},
             ],
         },
     )
@@ -54,3 +58,17 @@ def seed(index):
             description="Pronóstico simulado. Lluvia durante la noche.",
             origin="Escenario de demostración", observed_at=timezone.now(),
         )
+
+    current = work.versions.order_by("-number").first()
+    if current.reference_id is None:
+        try:
+            markdown = reference_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        if markdown.strip():
+            reference, _ = AtsReference.objects.get_or_create(
+                digest=sha256(markdown.encode("utf-8")).hexdigest(),
+                defaults={"markdown": markdown},
+            )
+            current.reference = reference
+            current.save(update_fields=["reference"])
