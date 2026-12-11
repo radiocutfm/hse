@@ -17,6 +17,7 @@ function show(index) {
 }
 
 addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.target.closest?.("a[href]")) return;
   if (["ArrowRight", "ArrowDown", "PageDown", " ", "Enter"].includes(event.key)) show(current + 1);
   else if (["ArrowLeft", "ArrowUp", "PageUp", "Backspace"].includes(event.key)) show(current - 1);
   else if (event.key === "Home") show(0);
@@ -26,7 +27,10 @@ addEventListener("keydown", (event) => {
   } else return;
   event.preventDefault();
 });
-addEventListener("click", (event) => show(current + (event.clientX < innerWidth / 3 ? -1 : 1)));
+addEventListener("click", (event) => {
+  if (event.target.closest("a[href]")) return;
+  show(current + (event.clientX < innerWidth / 3 ? -1 : 1));
+});
 addEventListener("resize", fit);
 fit();
 show((parseInt(location.hash.slice(1), 10) || 1) - 1);
